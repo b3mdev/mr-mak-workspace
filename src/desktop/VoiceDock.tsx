@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { api, applyCoordinatorConversation, clientId, desktopState, onServiceEvent, reportError, surface, useDesktop } from './client'
+import { api, applyCoordinatorConversation, clientId, desktopState, onServiceEvent, reportError, useDesktop } from './client'
 import { liveVoice } from './live'
 import { Icon, ListeningEar, Nose } from './Icons'
 import CoordinatorContext from './CoordinatorContext'
@@ -15,11 +15,12 @@ const actionLabels = {
   new: { label: 'voice.newConversation', hint: 'voice.newConversationHint', feedback: 'voice.conversationStarted' },
 } as const
 
-export default function VoiceDock() {
+export default function TalkToBento() {
   const { lang, t, time, serviceMessage } = useT()
   const state = useDesktop()
   const live = useSyncExternalStore(liveVoice.subscribe, liveVoice.snapshot)
-  const [panel, setPanel] = useState(false)
+  const mascotVisible = state.settings.showTalkMascot !== false
+  const [dictating, setDictating] = useState(false)
   const [tab, setTab] = useState<'conversation' | 'notifications' | 'context'>('conversation')
   const [sending, setSending] = useState(false)
   const [controlling, setControlling] = useState(false)
@@ -32,15 +33,25 @@ export default function VoiceDock() {
   const { conversationId, contextRevision } = state.coordinatorConversation
   const previousVoice = state.voiceHistory[state.voiceHistory.length - 1]
   const active = ['live', 'connecting', 'closing'].includes(live.status)
-  const listening = live.status === 'live'
+  const working = sending || ['working', 'connecting'].includes(state.coordinator)
+  const speaking = live.status === 'live' && live.speaking
+  const listening = live.status === 'live' && !speaking && !live.thinking && !working
   const connecting = live.status === 'connecting'
   const closing = live.status === 'closing'
-  const working = sending || ['working', 'connecting'].includes(state.coordinator)
   const otherVoice = state.voice.owner && state.voice.owner.clientId !== clientId
-  const otherSurface = state.voice.owner?.surface === 'chats' ? t('voice.surfaceChats') : t('voice.surfaceWorkspace')
-  const status = listening ? t('voice.listening') : connecting ? t('voice.connecting') : closing ? t('voice.finishing')
-    : working ? t('voice.working') : state.coordinator === 'offline' ? t('voice.coordinatorOffline') : t('voice.atYourService')
+  const thinking = working || live.thinking
+  const assistantState = speaking ? 'speaking' : thinking ? 'thinking' : listening ? 'listening' : 'idle'
+  const status = speaking ? t('windows.speaking') : thinking ? t('windows.thinking') : listening ? t('voice.listening') : connecting ? t('voice.connecting') : closing ? t('voice.finishing')
+    : state.coordinator === 'offline' ? t('voice.coordinatorOffline') : t('voice.atYourService')
 
+  useEffect(() => {
+    document.title = t('voice.talkToBento')
+  }, [t])
+  useEffect(() => {
+    const hidden = () => liveVoice.close()
+    window.addEventListener('mrmak-talk-hidden', hidden)
+    return () => window.removeEventListener('mrmak-talk-hidden', hidden)
+  }, [])
   useEffect(() => onServiceEvent(event => {
     if (event.type === 'disconnected') liveVoice.disconnect()
     if (event.type === 'coordinator-stopped') pending.current?.controller.abort()
@@ -51,19 +62,19 @@ export default function VoiceDock() {
     if (pending.current && pending.current.revision !== contextRevision) pending.current.controller.abort()
   }, [state.coordinatorConversation, contextRevision])
   useEffect(() => {
-    if (panel && tab === 'conversation') bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-  }, [live.captions, state.operations, panel, tab])
+    if (tab === 'conversation') bottom.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' })
+  }, [live.captions, state.operations, tab])
 
   useEffect(() => {
-    if (focusAfterReview.current && panel && tab === 'conversation' && !sending) {
+    if (focusAfterReview.current && tab === 'conversation' && !sending) {
       focusAfterReview.current = false
       composer.current?.focus()
     }
-  }, [panel, tab, sending])
+  }, [tab, sending])
 
   function toggle() {
     if (active) liveVoice.stop()
-    else { setPanel(true); setTab('conversation'); void liveVoice.start() }
+    else { setTab('conversation'); void liveVoice.start() }
   }
   async function send(text: string, images: string[], itemId?: string) {
     const controller = new AbortController()
@@ -95,11 +106,13 @@ export default function VoiceDock() {
     finally { setControlling(false) }
   }
 
-  return <div className={`voice-dock ${surface} ${active ? 'is-live' : ''} ${listening ? 'is-listening' : ''} ${connecting ? 'is-connecting' : ''} ${closing ? 'is-closing' : ''} ${panel ? 'panel-open' : ''}`} data-voice-status={live.status}>
-    <section className="voice-panel" hidden={!panel} aria-label={t('voice.panelAria')}>
+  return <section className="voice-panel talk-panel" aria-label={t('voice.panelAria')} data-voice-status={live.status} data-assistant-state={assistantState}>
       <header>
-        <span><Nose size={24} /><strong>{t('brand.name')}</strong><small className={listening ? 'voice-status-listening' : ''}>{listening && <ListeningEar size={13} />}{status}</small></span>
-        <button className="desk-icon" title={t('voice.hidePanelTitle')} aria-label={t('voice.hidePanelTitle')} onClick={() => setPanel(false)}><Icon name="close" size={16} /></button>
+        <span className="talk-heading">
+          {mascotVisible && <Nose size={45} />}
+          <span><strong>{t('voice.talkToBento')}</strong><small className={listening ? 'voice-status-listening' : ''}>{listening && <ListeningEar size={13} />}{status}</small></span>
+        </span>
+        <label className="talk-mascot-toggle"><input type="checkbox" checked={mascotVisible} disabled={!state.connected} onChange={event => api('/settings', { showTalkMascot: event.target.checked }).catch(reportError)} />{t('windows.mascot')}</label>
       </header>
       <div className="voice-tabs">
         <button className={tab === 'conversation' ? 'selected' : ''} aria-pressed={tab === 'conversation'} onClick={() => setTab('conversation')}>{t('voice.tabConversation')}</button>
@@ -118,7 +131,7 @@ export default function VoiceDock() {
       {feedback && <p className="coordinator-feedback" role="status">{t(actionLabels[feedback].feedback)}</p>}
       {controlError && <div className="voice-error" role="alert"><span>{serviceMessage(controlError)}</span><button className="desk-icon" aria-label={t('voice.dismissError')} onClick={() => setControlError('')}><Icon name="close" size={14} /></button></div>}
       <div className="voice-messages" aria-live={tab === 'conversation' ? 'polite' : undefined}>
-        {tab === 'context' && panel && <CoordinatorContext />}
+        {tab === 'context' && <CoordinatorContext />}
         {tab === 'conversation' && <>
           {live.captions.length === 0 && state.operations.length === 0 && <div className="voice-welcome">
             <p>{t('voice.welcomeLine1')}<br />{t('voice.welcomeLine2')}</p><span>{t('voice.welcomeEx1')}<br />{t('voice.welcomeEx2')}</span>
@@ -156,16 +169,12 @@ export default function VoiceDock() {
       </div>
       {live.error && <div className="voice-error" role="alert"><span>{serviceMessage(live.error)}</span><button className="desk-icon" aria-label={t('voice.dismissError')} onClick={() => liveVoice.dismissError()}><Icon name="close" size={14} /></button></div>}
       {!live.audible && <button className="desk-secondary" onClick={() => liveVoice.enablePlayback()}>{t('voice.enableSpeaker')}</button>}
-      {otherVoice && <div className="voice-hint">{t('voice.activeElsewhere', { surface: otherSurface })}</div>}
-      <div hidden={tab !== 'conversation'}><MakComposer key={conversationId} connected={state.connected} sending={sending || controlling} onSend={send} inputRef={composer} /></div>
+      {otherVoice && <div className="voice-hint">{t('windows.voiceInUse')}</div>}
+      <div hidden={tab !== 'conversation'}><MakComposer key={conversationId} connected={state.connected} sending={sending || controlling} live={active || !!otherVoice} onDictating={setDictating} onSend={send} inputRef={composer} /></div>
+      <div className="talk-footer">
+        <button className="desk-secondary talk-voice-button" aria-label={active ? t('voice.stopVoiceAria') : t('voice.startVoiceAria')} aria-pressed={active} onClick={toggle} disabled={!!otherVoice || !state.connected || controlling || closing || dictating}>
+          <Icon name={active ? 'stop' : 'mic'} size={16} />{active ? t('voice.stopVoiceAria') : t('voice.startVoiceAria')}
+        </button>
+      </div>
     </section>
-    <div className="voice-controls">
-      <button className="voice-nose" title={active ? t('voice.stopVoiceTitle') : t('voice.talkToBento')} aria-label={active ? t('voice.stopVoiceAria') : t('voice.startVoiceAria')} aria-pressed={active} onClick={toggle} disabled={!!otherVoice || !state.connected || controlling || closing}>
-        <span className="voice-avatar"><Nose size={35} />{listening && <span className="voice-ear-badge" aria-hidden="true"><ListeningEar size={surface === 'chats' ? 14 : 15} /></span>}</span>
-        <span className="voice-label">{listening ? t('voice.listening') : connecting ? t('voice.connectingShort') : closing ? t('voice.finishingShort') : t('voice.talkToBento')}</span>
-        {listening && <div className="voice-wave" aria-hidden="true"><i /><i /><i /><i /></div>}
-      </button>
-      <button className={`voice-caption-toggle ${panel ? 'selected' : ''}`} title={panel ? t('voice.hideConversation') : t('voice.conversationAndActivity')} onClick={() => setPanel(value => !value)} aria-label={t('voice.toggleConversation')} aria-description={state.notifications.length ? t('notifications.badge', { count: state.notifications.length }) : undefined}><Icon name="chats" size={17} />{state.notifications.length > 0 && <span className="voice-notification-count" aria-hidden="true">{state.notifications.length > 99 ? '99+' : state.notifications.length}</span>}</button>
-    </div>
-  </div>
 }

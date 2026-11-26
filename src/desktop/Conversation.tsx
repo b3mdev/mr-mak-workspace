@@ -1,4 +1,4 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { api, pickFiles, reportError, speakDesktopText, transcribeDesktopAudio, uploadImage } from './client'
@@ -33,11 +33,11 @@ const toolStatusKeys: Record<ToolActivity['status'] | 'interrupted', MessageKey>
 }
 const draftKey = (id: string) => `mrmak.chatDraft.${id}`
 const fileName = (file: string) => file.split(/[\\/]/).filter(Boolean).pop() || file
-function savedDraft(id: string): Draft {
+function savedDraft(id: string, fallback: Draft = { text: '', paths: [] }): Draft {
   try {
     const value = JSON.parse(localStorage.getItem(draftKey(id)) || '')
     return { text: typeof value.text === 'string' ? value.text : '', paths: Array.isArray(value.paths) ? value.paths.filter((item: unknown) => typeof item === 'string') : [] }
-  } catch { return { text: '', paths: [] } }
+  } catch { return fallback }
 }
 function saveDraft(id: string, draft: Draft) {
   try { localStorage.setItem(draftKey(id), JSON.stringify(draft)) } catch { /* The draft stays in memory. */ }
@@ -75,7 +75,15 @@ export default function Conversation({ session, connected, agentLabel, openTermi
   const fingerprint = useRef('')
   const scroller = useRef<HTMLDivElement>(null), area = useRef<HTMLDivElement>(null), input = useRef<HTMLTextAreaElement>(null)
   const follow = useRef(true), [showJump, setShowJump] = useState(false)
-  const [draft, setDraft] = useState(() => savedDraft(session.id))
+  const [draft, setDraftState] = useState(() => savedDraft(session.id))
+  const draftRef = useRef(draft)
+  const setDraft = useCallback((change: (current: Draft) => Draft) => {
+    const current = savedDraft(session.id, draftRef.current)
+    const next = change(current)
+    if (next !== current) saveDraft(session.id, next)
+    draftRef.current = next
+    setDraftState(next)
+  }, [session.id])
   const [sending, setSending] = useState(false), [uploading, setUploading] = useState(false), [voiceBusy, setVoiceBusy] = useState(false), [status, setStatus] = useState('')
   const [dragging, setDragging] = useState(false)
   const { info: dictation } = useDictation()
@@ -98,7 +106,16 @@ export default function Conversation({ session, connected, agentLabel, openTermi
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(next.caret, next.caret) })
   }
 
-  useEffect(() => { if (!readOnly) saveDraft(session.id, draft) }, [draft, session.id, readOnly])
+  useEffect(() => {
+    // Storage updates are shared by the webviews. Applying an update never writes it back.
+    const sync = (event: StorageEvent) => {
+      if (event.key !== draftKey(session.id)) return
+      draftRef.current = savedDraft(session.id)
+      setDraftState(draftRef.current)
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [session.id])
   useEffect(() => {
     let stopped = false, busy = false
     const load = async () => {
@@ -223,15 +240,15 @@ export default function Conversation({ session, connected, agentLabel, openTermi
   }, [readOnly])
 
   async function send() {
-    const text = draft.text.trimEnd()
-    if (sending || uploading || voiceBusy || !connected || !running || (!text.trim() && !draft.paths.length)) return
+    const pendingDraft = savedDraft(session.id, draftRef.current)
+    const text = pendingDraft.text.trimEnd()
+    if (sending || uploading || voiceBusy || !connected || !running || (!text.trim() && !pendingDraft.paths.length)) return
     setSending(true); setStatus('')
     try {
-      await api(`/sessions/${session.id}/send`, { text, paths: draft.paths })
-      // A picker command unmounts this view immediately, before its draft effect
-      // can run. Clear the saved draft now so returning cannot resend it.
-      saveDraft(session.id, { text: '', paths: [] })
-      setDraft({ text: '', paths: [] }); setCaret(0); follow.current = true; setShowJump(false)
+      await api(`/sessions/${session.id}/send`, { text, paths: pendingDraft.paths })
+      // Keep edits from a second view if they arrived while this draft was being sent.
+      setDraft(current => JSON.stringify(current) === JSON.stringify(pendingDraft) ? { text: '', paths: [] } : current)
+      setCaret(0); follow.current = true; setShowJump(false)
       if (terminalCommand(commands, text)) openTerminal?.()
       void reload.current()
     } catch (error) { setStatus(t('conv.draftKept', { error: serviceMessage(error instanceof Error ? error.message : String(error)) })) }

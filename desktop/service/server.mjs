@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { readFile, stat, realpath } from 'node:fs/promises';
 import { watch } from 'node:fs';
@@ -119,13 +120,22 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
   let voiceConnection = null;
   let closing = false;
   const clients = new Set();
+  const chatWindows = new Map();
+  const chatWindow = label => label === 'chats' || chatWindows.has(label);
+  const scopeFor = label => chatWindows.get(label) || null;
+  const voiceClient = id => typeof id === 'string' && [...clients].some(ws => ws.clientId === id && ws.surface === 'talk');
   let mobile;
   const notices = [];
   const send = (ws, type, value) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type, ...value })); };
   const broadcast = (type, value) => { for (const ws of clients) send(ws, type, value); };
   const nativeSettings = new NativeSettings(native, value => broadcast('native-settings', value));
   const show = (window, extra = {}) => { native({ type: 'window', action: 'show', window }); broadcast('navigate', { window, ...extra }); };
-  const focus = id => { sessions.get(id); selectedId = id; settings.selectedId = id; scheduleSettings(); show('chats', { sessionId: id }); return { selectedId: id }; };
+  const select = id => {
+    if (selectedId === id) return;
+    selectedId = id; settings.selectedId = id; scheduleSettings();
+    for (const ws of clients) if (ws.surface !== 'chats') send(ws, 'selection', { selectedId });
+  };
+  const focus = id => { sessions.get(id); select(id); show('chats', { sessionId: id }); return { selectedId: id }; };
   const registry = async () => readJson(path.join(repo, 'workspace', 'workspace.json'), { entities: [] });
   let galleryLoad;
   const loadGallery = () => galleryLoad ??= registry().then(({ entities }) => projectGallery({
@@ -137,7 +147,7 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
   const history = query => sessions.list().filter(item => !query || `${item.name} ${item.agent} ${item.cwd} ${item.preview || ''}`.normalize('NFC').toLowerCase().includes(query.normalize('NFC').toLowerCase())).sort((a, b) => Number(b.pinned) - Number(a.pinned) || String(b.updatedAt).localeCompare(String(a.updatedAt)));
   const closeChat = async id => {
     await sessions.remove(id);
-    if (selectedId === id) { selectedId = sessions.active()[0]?.id || null; settings.selectedId = selectedId; scheduleSettings(); broadcast('selection', { selectedId }); }
+    if (selectedId === id) select(sessions.active()[0]?.id || null);
     return { closed: true, savedInHistory: true };
   };
   const handoffs = new Handoffs({ repo, sessions, transcripts, opened: id => focus(id), changed: (id, handoff) => broadcast('handoff', { id, handoff }) });
@@ -278,6 +288,9 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
   coordinator.on('error-detail', error => broadcast('service-error', { error }));
   sessions.on('session', session => { broadcast('session', { session }); integrations.publish('session', { event: session.status, session }).catch(() => {}); });
   sessions.on('screen-cleared', ({ id }) => broadcast('screen-cleared', { id }));
+  sessions.on('terminal-resized', event => {
+    for (const ws of clients) if (ws.sessionId === event.id) send(ws, 'terminal-resized', event);
+  });
   sessions.on('service-error', error => broadcast('service-error', { error: publicError(error) }));
   sessions.on('output', output => {
     for (const ws of clients) {
@@ -348,7 +361,7 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
         if (method === 'GET' && url.pathname === '/api/bootstrap') {
           const keys = parseEnv(await readFile(path.join(repo, '.env'), 'utf8').catch(() => ''));
           const { operations, voiceHistory } = conversationState();
-          return json(response, 200, { repo, contentBase: `${files.origin}/view/${files.repoGrant}`, agents: inventory(), sessions: sessions.list(), settings, selectedId, notices, notifications: notifications.publicItems(), coordinator: coordinator.state, coordinatorConversation, voice: { configured: !!(keys.OPENAI_API_KEY || keys.OPENAI_KEY || process.env.OPENAI_API_KEY), owner: voiceOwner }, voiceHistory, operations });
+          return json(response, 200, { repo, contentBase: `${files.origin}/view/${files.repoGrant}`, agents: inventory(), sessions: sessions.list(), settings, selectedId, chatScope: scopeFor(url.searchParams.get('window')), notices, notifications: notifications.publicItems(), coordinator: coordinator.state, coordinatorConversation, voice: { configured: !!(keys.OPENAI_API_KEY || keys.OPENAI_KEY || process.env.OPENAI_API_KEY), owner: voiceOwner }, voiceHistory, operations });
         }
         if (method === 'GET' && url.pathname === '/api/workspace') return json(response, 200, await registry());
         if (method === 'GET' && url.pathname === '/api/workspace/projects') return json(response, 200, await loadGallery());
@@ -400,7 +413,9 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
         if (method === 'GET' && url.pathname === '/api/files') return json(response, 200, await files.list(url.searchParams.get('path') || repo, url.searchParams.get('mode') || 'main', url.searchParams.get('q') || ''));
         if (method === 'POST' && url.pathname === '/api/files/pick') {
           if (typeof data.requestId !== 'string' || !/^[a-f\d-]{36}$/i.test(data.requestId)) throw new Error('Invalid file picker request.');
-          native({ type: 'pick-files', window: 'chats', requestId: data.requestId });
+          const label = data.window ?? 'chats';
+          if (!chatWindow(label)) throw new Error('Unknown Chats window');
+          native({ type: 'pick-files', window: label, requestId: data.requestId });
           return json(response, 200, { requested: true });
         }
         if (method === 'POST' && url.pathname === '/api/files/drag') {
@@ -445,13 +460,14 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
           if (isUiLanguage(data.uiLanguage) && data.uiLanguage !== settings.uiLanguage) { settings.uiLanguage = data.uiLanguage; languageChanged = true; }
           if (['medium', 'high'].includes(data.coordinatorEffort)) settings.coordinatorEffort = data.coordinatorEffort;
           if (['cedar', 'marin'].includes(data.voiceName)) settings.voiceName = data.voiceName;
+          if (typeof data.showTalkMascot === 'boolean') settings.showTalkMascot = data.showTalkMascot;
           if (data.groupColors && typeof data.groupColors === 'object' && !Array.isArray(data.groupColors)) settings.groupColors = Object.fromEntries(Object.entries(data.groupColors).filter(([name, value]) => name.length <= 60 && typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)).slice(0, 200).map(([name, value]) => [name, value.toLowerCase()]));
           if (Array.isArray(data.collapsedGroups)) settings.collapsedGroups = [...new Set(data.collapsedGroups.filter(item => typeof item === 'string' && item.length <= 60))].slice(0, 200);
           await saveSettings(); broadcast('settings', { settings });
           if (languageChanged) mobile?.broadcast({ type: 'language', uiLanguage: settings.uiLanguage });
           return json(response, 200, settings);
         }
-        if (method === 'POST' && url.pathname === '/api/sessions') { const session = await sessions.create({ ...data, bypass: data.bypass ?? settings.defaultBypass, effort: data.effort ?? settings.defaultEffort }); await integrations.publish('session', { event: 'started', session }); focus(session.id); return json(response, 201, session); }
+        if (method === 'POST' && url.pathname === '/api/sessions') { const session = await sessions.create({ ...data, bypass: data.bypass ?? settings.defaultBypass, effort: data.effort ?? settings.defaultEffort }); await integrations.publish('session', { event: 'started', session }); if (data.focus !== false) focus(session.id); return json(response, 201, session); }
         if (method === 'POST' && url.pathname === '/api/groups/by-project') return json(response, 200, await sessions.toggleProjectGroups());
         if (method === 'POST' && url.pathname === '/api/groups/move') return json(response, 200, await sessions.moveGroup(data.group, data.pinned, data.targetId, data.position));
         if (method === 'POST' && url.pathname === '/api/groups/rename') {
@@ -465,6 +481,13 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
             settings.groupColors = color && !merging ? { ...colors, [to]: color } : colors;
             const collapsed = settings.collapsedGroups || [];
             settings.collapsedGroups = [...new Set(collapsed.filter(item => item !== from).concat(collapsed.includes(from) && !merging ? [to] : []))];
+            for (const [label, scope] of chatWindows) {
+              if (scope?.kind !== 'group' || scope.value !== from) continue;
+              const chatScope = { kind: 'group', value: to, label: to };
+              chatWindows.set(label, chatScope);
+              native({ type: 'window', action: 'title', window: label, caption: to });
+              for (const ws of clients) if (ws.window === label) send(ws, 'chat-scope', { chatScope });
+            }
             await saveSettings(); broadcast('settings', { settings });
           }
           return json(response, 200, result);
@@ -547,7 +570,7 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
             return json(response, 200, await releaseConversation(session, () => closeChat(id)));
           }
           if (method === 'POST' && action === 'stop') return json(response, 200, sessions.stop(id));
-          if (method === 'POST' && action === 'resume') { const session = await sessions.resume(id, data.nativeId); focus(id); return json(response, 200, session); }
+          if (method === 'POST' && action === 'resume') { const session = await sessions.resume(id, data.nativeId); if (data.focus !== false) focus(id); return json(response, 200, session); }
           if (method === 'POST' && action === 'attach') return json(response, 200, await attach(id, data.paths));
           if (method === 'POST' && action === 'clear') return json(response, 200, await sessions.clearScreen(id));
           if (method === 'POST' && action === 'reorder') return json(response, 200, await sessions.reorder(id, data.targetId, data.position));
@@ -558,11 +581,36 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
         if (method === 'POST' && url.pathname === '/api/browseros/split') {
           if (process.platform !== 'win32') throw Object.assign(new Error('Side-by-side BrowserOS neo is available on Windows.'), { status: 501 });
           if (typeof data.requestId !== 'string' || !/^[a-f0-9-]{36}$/i.test(data.requestId)) throw new Error('Invalid BrowserOS window request.');
-          native({ type: 'browseros-split', requestId: data.requestId });
+          const window = data.window || 'chats';
+          if (!chatWindow(window)) throw new Error('Unknown Chats window');
+          native({ type: 'browseros-split', requestId: data.requestId, window });
           return json(response, 200, { requested: true });
         }
         if (method === 'POST' && url.pathname === '/api/window') {
-          if (!['chats', 'workspace'].includes(data.window) || !['show', 'hide', 'minimize', 'pin'].includes(data.action)) throw new Error('Unknown window action');
+          if (data.window === 'chats' && data.action === 'new') {
+            let scope = null;
+            if (data.scope != null) {
+              const { kind, value } = data.scope;
+              const chats = sessions.list();
+              if (kind === 'session' && typeof value === 'string') {
+                const chat = chats.find(item => item.id === value && item.open);
+                if (!chat) throw new Error('Unknown open chat');
+                scope = { kind, value, label: chat.name };
+              } else if (kind === 'group' && typeof value === 'string' && chats.some(item => item.group === value)) {
+                scope = { kind, value, label: value };
+              } else if (kind === 'project' && typeof value === 'string') {
+                const folder = chats.find(item => projectKey(item.cwd) === projectKey(value))?.cwd;
+                if (!folder) throw new Error('Unknown chat project');
+                scope = { kind, value: folder, label: path.basename(folder) || folder };
+              } else throw new Error('Unknown chat group');
+            }
+            const label = 'chats-' + randomUUID();
+            chatWindows.set(label, scope);
+            const opener = chatWindow(data.opener) ? data.opener : 'chats';
+            native({ type: 'window', action: 'new', window: label, caption: scope?.label || '', opener });
+            return json(response, 201, { window: label, chatScope: scope });
+          }
+          if ((!chatWindow(data.window) && !['workspace', 'talk'].includes(data.window)) || !['show', 'hide', 'minimize', 'pin'].includes(data.action)) throw new Error('Unknown window action');
           native({ type: 'window', action: data.action, window: data.window, value: !!data.value }); return json(response, 200, { requested: true });
         }
         if (method === 'POST' && url.pathname === '/api/reveal') {
@@ -608,16 +656,22 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
           if (voiceOwner?.clientId === data.clientId && voiceConnection?.id === data.connectionId) releaseVoice();
           return json(response, 200, { released: true });
         }
+        if (method === 'POST' && url.pathname === '/api/live/claim') {
+          checkRevision(data);
+          if (!voiceClient(data.clientId) || typeof data.connectionId !== 'string' || !data.connectionId || data.connectionId.length > 100) throw new Error('Open Talk to Bento to start voice.');
+          if (voiceOwner) throw Object.assign(new Error('Voice is already active in Talk to Bento.'), { status: 409 });
+          voiceConnection = new AbortController();
+          voiceConnection.id = data.connectionId;
+          voiceOwner = { clientId: data.clientId, surface: 'talk' };
+          broadcast('voice-owner', { owner: voiceOwner });
+          return json(response, 200, { claimed: true });
+        }
         if (method === 'POST' && url.pathname === '/api/live/session') {
           checkRevision(data);
-          if (voiceOwner && voiceOwner.clientId !== data.clientId) throw new Error(`Voice is already active in the ${voiceOwner.surface} window`);
-          if (typeof data.sdp !== 'string' || !data.sdp.trim() || typeof data.clientId !== 'string') throw new Error('A microphone connection is required');
-          voiceConnection?.abort();
-          const connection = new AbortController();
-          connection.id = data.connectionId;
-          voiceConnection = connection;
-          voiceOwner = { clientId: data.clientId, surface: data.surface === 'chats' ? 'chats' : 'workspace' };
-          broadcast('voice-owner', { owner: voiceOwner });
+          const connection = voiceConnection;
+          if (!connection || connection.id !== data.connectionId || voiceOwner?.clientId !== data.clientId || connection.started) throw new Error('A microphone connection is required');
+          if (typeof data.sdp !== 'string' || !data.sdp.trim()) throw new Error('A microphone connection is required');
+          connection.started = true;
           try {
             const keys = parseEnv(await readFile(path.join(repo, '.env'), 'utf8').catch(() => ''));
             connection.signal.throwIfAborted();
@@ -663,17 +717,20 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
         const message = JSON.parse(raw.toString());
         if (!ws.authenticated) {
           if (message.type !== 'auth' || !equalSecret(message.token, token)) return ws.close(1008, 'Authentication failed');
-          ws.authenticated = true; ws.clientId = message.clientId; ws.surface = message.surface; clients.add(ws); clearTimeout(authTimer);
-          send(ws, 'connected', { sessions: sessions.list(), selectedId, notifications: notifications.publicItems(), ...conversationState() }); return;
+          ws.authenticated = true; ws.clientId = message.clientId; ws.surface = message.surface;
+          ws.window = ws.surface === 'chats' && chatWindow(message.window) ? message.window : ws.surface;
+          clients.add(ws); clearTimeout(authTimer);
+          send(ws, 'connected', { sessions: sessions.list(), selectedId, chatScope: scopeFor(ws.window), notifications: notifications.publicItems(), ...conversationState() }); return;
         }
         if (message.type === 'subscribe') {
           ws.sessionId = message.id;
           const snapshot = await sessions.snapshot(message.id);
           if (ws.sessionId === message.id) send(ws, 'snapshot', snapshot);
-        } else if (message.type === 'input') sessions.input(message.id, message.data);
-        else if (message.type === 'resize') sessions.resize(message.id, message.cols, message.rows);
-        else if (message.type === 'selected') { sessions.get(message.id); selectedId = message.id; settings.selectedId = selectedId; scheduleSettings(); }
-        else if (message.type === 'seen' && ws.surface === 'chats' && ws.sessionId === message.id && selectedId === message.id) sessions.seen(message.id, message.completionVersion);
+        } else if (message.type === 'unsubscribe' && ws.sessionId === message.id) ws.sessionId = null;
+        else if (message.type === 'input') sessions.input(message.id, message.data);
+        else if (message.type === 'resize' && ws.sessionId === message.id) sessions.resize(message.id, message.cols, message.rows);
+        else if (message.type === 'selected') { sessions.get(message.id); select(message.id); }
+        else if (message.type === 'seen' && ws.surface === 'chats' && ws.sessionId === message.id) sessions.seen(message.id, message.completionVersion);
         else if (message.type === 'workspace-route') workspaceRoute = String(message.route || '').slice(0, 500) || null;
         else if (message.type === 'ping') send(ws, 'pong', {});
       } catch (error) { send(ws, 'service-error', { error: publicError(error) }); }
@@ -686,8 +743,11 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
   const restoreTimer = restoreSessions ? setTimeout(() => sessions.restore().catch(error => sessions.emit('service-error', error)), 100) : null;
   return {
     origin, contentOrigin: files.origin, token, sessions, coordinator, quick, notifications, workspace, cards, files, projects, knowledge, integrations, mobile,
-    urls: { workspace: `${origin}/?desktop=1&surface=workspace&token=${token}`, chats: `${origin}/?desktop=1&surface=chats&token=${token}` },
-      nativeMessage: event => nativeSettings.receive(event),
+    urls: { workspace: `${origin}/?desktop=1&surface=workspace&token=${token}`, chats: `${origin}/?desktop=1&surface=chats&token=${token}`, talk: `${origin}/?desktop=1&surface=talk&token=${token}` },
+      nativeMessage: event => {
+        if (event.type === 'window-closed') chatWindows.delete(event.window);
+        else nativeSettings.receive(event);
+      },
       async close() {
         if (closing) return; closing = true; mcp.close(); nativeSettings.close(); await files.writes.catch(() => {});
       stopTelegramWork(); await telegram.close();

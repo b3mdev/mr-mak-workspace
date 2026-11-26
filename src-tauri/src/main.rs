@@ -10,6 +10,25 @@ use std::os::windows::process::CommandExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 struct Service(Mutex<Option<Child>>);
+
+struct DesktopFrontend {
+    origin: tauri::Url,
+    auth_script: String,
+}
+
+impl DesktopFrontend {
+    fn url(&self, surface: &str, label: &str) -> WebviewUrl {
+        let mut url = self.origin.clone();
+        url.query_pairs_mut().append_pair("desktop", "1").append_pair("surface", surface).append_pair("window", label);
+        WebviewUrl::External(url)
+    }
+}
+
+fn send_to_service(app: &tauri::AppHandle, event: serde_json::Value) {
+    if let Some(child) = app.state::<Service>().0.lock().unwrap().as_mut() {
+        if let Some(stdin) = child.stdin.as_mut() { let _ = writeln!(stdin, "{event}"); }
+    }
+}
 #[cfg(windows)]
 struct ServiceJob(Mutex<Option<OwnedHandle>>);
 #[cfg(windows)]
@@ -62,8 +81,8 @@ fn reveal(app: &tauri::AppHandle, label: &str) {
 }
 
 #[cfg(windows)]
-fn arrange_browseros_chats(app: &tauri::AppHandle, request_id: String) {
-    let Some(window) = app.get_webview_window("chats") else { return };
+fn arrange_browseros_chats(app: &tauri::AppHandle, request_id: String, label: &str) {
+    let Some(window) = app.get_webview_window(label) else { return };
     std::thread::spawn(move || {
         let result = (|| {
             let hwnd = window.hwnd().map_err(|_| "moveFailed")?;
@@ -84,7 +103,7 @@ fn arrange_browseros_chats(app: &tauri::AppHandle, request_id: String) {
 
 fn requested_window(args: &[String]) -> Option<&str> {
     args.windows(2).find_map(|pair| {
-        if pair[0] == "--show" && matches!(pair[1].as_str(), "chats" | "workspace") { Some(pair[1].as_str()) } else { None }
+        if pair[0] == "--show" && matches!(pair[1].as_str(), "chats" | "workspace" | "talk") { Some(pair[1].as_str()) } else { None }
     })
 }
 
@@ -115,10 +134,7 @@ fn publish_shortcut(app: &tauri::AppHandle, request_id: Option<&str>, error: Opt
     let available = app.try_state::<RecallShortcut>().is_some();
     let enabled = app.try_state::<RecallShortcut>().is_some_and(|shortcut| shortcut.enabled());
     if let Some(item) = app.try_state::<CheckMenuItem<tauri::Wry>>() { let _ = item.set_checked(enabled); }
-    let event = serde_json::json!({ "type": "native-settings", "requestId": request_id, "available": available, "winKey": enabled && available, "label": RECALL_LABEL, "error": error });
-    if let Some(child) = app.state::<Service>().0.lock().unwrap().as_mut() {
-        if let Some(stdin) = child.stdin.as_mut() { let _ = writeln!(stdin, "{event}"); }
-    }
+    send_to_service(app, serde_json::json!({ "type": "native-settings", "requestId": request_id, "available": available, "winKey": enabled && available, "label": RECALL_LABEL, "error": error }));
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -228,12 +244,15 @@ fn window_defaults(builder: WebviewWindowBuilder<'_, tauri::Wry, tauri::AppHandl
     builder.background_color(tauri::webview::Color(12, 13, 16, 255))
 }
 
-fn make_windows(app: &tauri::AppHandle, workspace: &str, chats: &str) -> Result<(), Box<dyn std::error::Error>> {
+fn make_windows(app: &tauri::AppHandle, workspace: &str) -> Result<(), Box<dyn std::error::Error>> {
     let service_url: tauri::Url = workspace.parse()?;
     let service_token = service_url.query_pairs().find(|(key, _)| key == "token").map(|(_, value)| value.into_owned()).ok_or("Service credential unavailable")?;
     let auth_script = include_str!("desktop-auth.js")
         .replace("__MRMAK_SERVICE_ORIGIN__", &serde_json::to_string(&service_url.origin().ascii_serialization())?)
         .replace("__MRMAK_SERVICE_TOKEN__", &serde_json::to_string(&service_token)?);
+    let mut origin = service_url;
+    origin.set_query(None);
+    let frontend = DesktopFrontend { origin, auth_script };
     let (mut x, mut y, mut width, mut height) = (0.0, 0.0, 1440.0, 900.0);
     if let Some(monitor) = app.primary_monitor()? {
         let scale = monitor.scale_factor();
@@ -242,20 +261,42 @@ fn make_windows(app: &tauri::AppHandle, workspace: &str, chats: &str) -> Result<
         width = area.size.width as f64 / scale; height = area.size.height as f64 / scale;
     }
     let chat_width = (width * 0.27).clamp(360.0, 560.0);
-    let workspace_window = window_defaults(WebviewWindowBuilder::new(app, "workspace", WebviewUrl::External(workspace.parse()?)))
-        .initialization_script(&auth_script)
+    let workspace_window = window_defaults(WebviewWindowBuilder::new(app, "workspace", frontend.url("workspace", "workspace")))
+        .initialization_script(&frontend.auth_script)
         .on_new_window(|url, _| external_links::open_popup(url))
         .disable_drag_drop_handler().visible(false)
         .title(app.config().product_name.as_deref().unwrap_or("Bento Workspace")).inner_size((width - chat_width - 8.0).max(500.0), (height - 6.0).max(450.0))
         .position(x + chat_width + 6.0, y + 2.0).min_inner_size(500.0, 400.0)
         .build()?;
-    let chats_window = window_defaults(WebviewWindowBuilder::new(app, "chats", WebviewUrl::External(chats.parse()?)))
-        .initialization_script(&auth_script)
+    let chats_window = window_defaults(WebviewWindowBuilder::new(app, "chats", frontend.url("chats", "chats")))
+        .initialization_script(&frontend.auth_script)
         .on_new_window(|url, _| external_links::open_popup(url))
         .visible(false)
         .title(format!("{} — Chats", app.config().product_name.as_deref().unwrap_or("Bento Workspace"))).inner_size(chat_width, (height - 6.0).max(450.0))
         .position(x + 2.0, y + 2.0).min_inner_size(330.0, 420.0)
         .build()?;
+    install_chat_drops(&chats_window);
+    app.manage(frontend);
+    let args: Vec<String> = std::env::args().collect();
+    let selected = requested_window(&args);
+    for window in [workspace_window, chats_window] {
+        #[cfg(windows)]
+        window_identity::set_window(&window)?;
+        let handle = window.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close(); hide(&handle);
+            }
+        });
+        if selected.is_none() || selected == Some(window.label()) { window.show()?; }
+    }
+    if selected == Some("talk") { show_talk(app)?; }
+    #[cfg(windows)]
+    window_identity::refresh_shortcuts(app);
+    Ok(())
+}
+
+fn install_chat_drops(chats_window: &tauri::WebviewWindow) {
     // Native drops expose every original file/folder path. Keep Workspace's
     // browser drop handler for imports, and use this only in the Chats window.
     let drop_window = chats_window.clone();
@@ -274,21 +315,61 @@ fn make_windows(app: &tauri::AppHandle, workspace: &str, chats: &str) -> Result<
             let _ = drop_window.eval(format!("window.dispatchEvent(new CustomEvent('mrmak-file-drop',{{detail:{detail}}}))"));
         }
     });
-    let args: Vec<String> = std::env::args().collect();
-    let selected = requested_window(&args);
-    for window in [workspace_window, chats_window] {
+}
+
+fn chat_title(app: &tauri::AppHandle, caption: &str) -> String {
+    let name = app.config().product_name.as_deref().unwrap_or("Bento Workspace");
+    if caption.is_empty() { format!("{name} — Chats") } else { format!("{name} — Chats — {caption}") }
+}
+
+fn make_chat_window(app: &tauri::AppHandle, label: &str, caption: &str, opener: &str) -> tauri::Result<()> {
+    let frontend = app.state::<DesktopFrontend>();
+    let window = window_defaults(WebviewWindowBuilder::new(app, label, frontend.url("chats", label)))
+        .initialization_script(&frontend.auth_script)
+        .on_new_window(|url, _| external_links::open_popup(url))
+        .title(chat_title(app, caption)).inner_size(560.0, 760.0).min_inner_size(330.0, 420.0)
+        .build()?;
+    #[cfg(windows)]
+    let _ = tauri::image::Image::from_bytes(include_bytes!("../icons/chats-128x128.png")).and_then(|icon| window.set_icon(icon));
+    install_chat_drops(&window);
+    let app = app.clone();
+    let label = label.to_owned();
+    let opener = opener.to_owned();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Destroyed = event {
+            send_to_service(&app, serde_json::json!({ "type": "window-closed", "window": label }));
+            let target = if app.get_webview_window(&opener).is_some() { opener.as_str() } else { "chats" };
+            reveal(&app, target);
+        }
+    });
+    Ok(())
+}
+
+fn hide_talk(window: &tauri::WebviewWindow) {
+    let _ = window.eval("window.dispatchEvent(new Event('mrmak-talk-hidden'))");
+    hide(window);
+}
+
+fn show_talk(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if app.get_webview_window("talk").is_none() {
+        let Some(frontend) = app.try_state::<DesktopFrontend>() else { return Ok(()); };
+        let window = window_defaults(WebviewWindowBuilder::new(app, "talk", frontend.url("talk", "talk")))
+            .initialization_script(&frontend.auth_script)
+            .on_new_window(|url, _| external_links::open_popup(url))
+            .disable_drag_drop_handler()
+            .title("Talk to Bento").inner_size(480.0, 690.0).min_inner_size(355.0, 390.0)
+            .visible(false)
+            .build()?;
         #[cfg(windows)]
-        window_identity::set_window(&window)?;
+        if let Err(error) = window_identity::set_window(&window) { eprintln!("Talk to Bento window identity: {error}"); }
         let handle = window.clone();
         window.on_window_event(move |event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close(); hide(&handle);
+                api.prevent_close(); hide_talk(&handle);
             }
         });
-        if selected.is_none() || selected == Some(window.label()) { window.show()?; }
     }
-    #[cfg(windows)]
-    window_identity::refresh_shortcuts(app);
+    reveal(app, "talk");
     Ok(())
 }
 
@@ -366,8 +447,7 @@ fn recall_all_windows(app: &tauri::AppHandle) {
 }
 
 // macOS: the web view never receives Cmd+1…9 (the native window consumes them
-// before the page), so chat switching lives in a Chats menu, as in other Mac
-// apps. Selecting an item shows Chats and asks the page to open that tab.
+// before the page), so the Chats menu sends the shortcut to the focused Chats window.
 #[cfg(target_os = "macos")]
 fn install_chats_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     use tauri::menu::Submenu;
@@ -379,8 +459,11 @@ fn install_chats_menu(app: &tauri::AppHandle) -> tauri::Result<()> {
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| {
         let Some(index) = event.id.as_ref().strip_prefix("chat-").and_then(|n| n.parse::<u8>().ok()) else { return };
-        reveal(app, "chats");
-        if let Some(window) = app.get_webview_window("chats") {
+        let focused = app.webview_windows().into_values().find(|window| {
+            (window.label() == "chats" || window.label().starts_with("chats-")) && window.is_focused().unwrap_or(false)
+        });
+        if focused.is_none() { reveal(app, "chats"); }
+        if let Some(window) = focused.or_else(|| app.get_webview_window("chats")) {
             let _ = window.eval(format!("window.dispatchEvent(new CustomEvent('mrmak-select-chat',{{detail:{{index:{index}}}}}))"));
         }
     });
@@ -401,16 +484,42 @@ fn guarded_setup(app: &mut tauri::App, setup: impl FnOnce(&mut tauri::App) -> Re
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let profile_flag = args.iter().position(|arg| arg == "--isolated-profile");
+    let mut context = tauri::generate_context!();
+    if let Some(index) = profile_flag {
+        let profile = args.get(index + 1).filter(|value| {
+            value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+        let fixture = args.windows(2).find(|pair| pair[0] == "--repo")
+            .map(|pair| PathBuf::from(&pair[1]));
+        let (Some(profile), Some(fixture)) = (profile, fixture) else {
+            std::process::exit(2);
+        };
+        if !fixture.is_absolute() || !fixture.join("workspace/workspace.json").is_file() {
+            std::process::exit(2);
+        }
+        // The scoped identifier isolates the single-instance channel, caches,
+        // repository preference and window state before Tauri creates any of them.
+        let identifier = &mut context.config_mut().identifier;
+        identifier.push_str(&format!(".isolated.{profile}"));
+    }
+    let isolated = profile_flag.is_some();
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|arg| arg == "--quit") { app.exit(0); }
-            else if let Some(label) = requested_window(&args) { reveal(app, label); }
+            else if let Some(label) = requested_window(&args) {
+                if label == "talk" {
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || { let _ = show_talk(&handle); });
+                } else { reveal(app, label); }
+            }
             else { reveal(app, "workspace"); reveal(app, "chats"); }
         }))
         .plugin(recall_plugin())
-        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED).build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED).with_filter(|label| !label.starts_with("chats-")).build())
         .manage(Service(Mutex::new(None)))
-        .setup(|app| guarded_setup(app, |app| {
+        .setup(move |app| guarded_setup(app, |app| {
             if std::env::args().any(|arg| arg == "--quit") { app.handle().exit(0); return Ok(()); }
             #[cfg(windows)]
             window_identity::initialize(app.handle())?;
@@ -430,6 +539,7 @@ fn main() {
             let mut command = Command::new(node);
             command.arg(script).arg("--repo").arg(&repo).arg("--ui").arg(ui).current_dir(&repo)
                 .env("MRMAK_PARENT_PID", std::process::id().to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(log));
+            if isolated { command.arg("--state").arg(app.path().app_data_dir()?.join("fixture-state")); }
             #[cfg(target_os = "macos")]
             login_environment(&mut command);
             let mut child = hidden(&mut command).spawn()?;
@@ -455,29 +565,50 @@ fn main() {
                         "ready" => {
                             let handle = app_handle.clone();
                             let workspace = event["workspace"].as_str().unwrap_or("").to_owned();
-                            let chats = event["chats"].as_str().unwrap_or("").to_owned();
                             let _ = app_handle.run_on_main_thread(move || {
-                                if let Err(error) = make_windows(&handle, &workspace, &chats) {
+                                if let Err(error) = make_windows(&handle, &workspace) {
                                     rfd::MessageDialog::new().set_title("Bento Workspace could not open").set_description(error.to_string()).show(); handle.exit(1);
                                 }
                             });
                         },
                         "window" => {
-                            let label = event["window"].as_str().unwrap_or("");
-                            if let Some(window) = app_handle.get_webview_window(label) {
-                                match event["action"].as_str().unwrap_or("") {
-                                    "show" => reveal(&app_handle, label),
-                                    "hide" => hide(&window),
-                                    "minimize" => { let _ = window.minimize(); },
-                                    "pin" => { let _ = window.set_always_on_top(event["value"].as_bool().unwrap_or(false)); },
-                                    _ => {}
+                            let handle = app_handle.clone();
+                            let _ = app_handle.run_on_main_thread(move || {
+                                let label = event["window"].as_str().unwrap_or("");
+                                let action = event["action"].as_str().unwrap_or("");
+                                let caption = event["caption"].as_str().unwrap_or("");
+                                let result = match (label, action) {
+                                    ("talk", "show") => show_talk(&handle),
+                                    (_, "new") if label.starts_with("chats-") => {
+                                        let opener = event["opener"].as_str().unwrap_or("chats");
+                                        let result = make_chat_window(&handle, label, caption, opener);
+                                        if result.is_err() { send_to_service(&handle, serde_json::json!({ "type": "window-closed", "window": label })); }
+                                        result
+                                    },
+                                    _ => {
+                                        if let Some(window) = handle.get_webview_window(label) {
+                                            match action {
+                                                "show" => reveal(&handle, label),
+                                                "hide" if label == "talk" => hide_talk(&window),
+                                                "hide" => hide(&window),
+                                                "minimize" => { let _ = window.minimize(); },
+                                                "pin" => { let _ = window.set_always_on_top(event["value"].as_bool().unwrap_or(false)); },
+                                                "title" => { let _ = window.set_title(&chat_title(&handle, caption)); },
+                                                _ => {}
+                                            }
+                                        }
+                                        Ok(())
+                                    }
+                                };
+                                if let Err(error) = result {
+                                    rfd::MessageDialog::new().set_title("Bento Workspace could not open a window").set_description(error.to_string()).show();
                                 }
-                            }
+                            });
                         },
                         #[cfg(windows)]
                         "browseros-split" => {
                             if let Some(request_id) = event["requestId"].as_str() {
-                                arrange_browseros_chats(&app_handle, request_id.to_owned());
+                                arrange_browseros_chats(&app_handle, request_id.to_owned(), event["window"].as_str().unwrap_or("chats"));
                             }
                         },
                         "recycle-file" => {
@@ -502,7 +633,7 @@ fn main() {
                             }
                         },
                         "pick-files" => {
-                            if let (Some(window), Some(request_id)) = (app_handle.get_webview_window("chats"), event["requestId"].as_str()) {
+                            if let (Some(window), Some(request_id)) = (event["window"].as_str().and_then(|label| app_handle.get_webview_window(label)), event["requestId"].as_str()) {
                                 let request_id = request_id.to_owned();
                                 std::thread::spawn(move || {
                                     let paths = rfd::FileDialog::new().set_parent(&window).set_title("Attach file paths").pick_files().unwrap_or_default();
@@ -534,19 +665,20 @@ fn main() {
             install_chats_menu(app.handle())?;
             let workspace_item = MenuItem::with_id(app, "workspace", "Show Workspace", true, None::<&str>)?;
             let chats_item = MenuItem::with_id(app, "chats", "Show Chats", true, None::<&str>)?;
-            let both_item = MenuItem::with_id(app, "both", "Show both windows", true, None::<&str>)?;
+            let talk_item = MenuItem::with_id(app, "talk", "Talk to Bento", true, None::<&str>)?;
+            let both_item = MenuItem::with_id(app, "both", "Show Workspace and Chats", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit Bento Workspace and stop terminals", true, None::<&str>)?;
             let separator = PredefinedMenuItem::separator(app)?;
-            let menu = Menu::with_items(app, &[&workspace_item, &chats_item, &both_item, &separator, &quit_item])?;
+            let menu = Menu::with_items(app, &[&workspace_item, &chats_item, &talk_item, &both_item, &separator, &quit_item])?;
             #[cfg(any(windows, target_os = "macos"))]
-            {
+            if !isolated {
                 let preference = app.path().app_config_dir()?.join("windows-key.json");
                 let enabled = fs::read_to_string(&preference).ok().and_then(|text| serde_json::from_str::<bool>(&text).ok()).unwrap_or(false);
                 let shortcut = RecallShortcut::start(app.handle(), enabled);
                 let available = shortcut.is_ok();
                 if let Ok(shortcut) = shortcut { app.manage(shortcut); }
                 let item = CheckMenuItem::with_id(app, "win-key", format!("{RECALL_LABEL} shows Bento Workspace"), available, enabled && available, None::<&str>)?;
-                menu.insert(&item, 3)?;
+                menu.insert(&item, 4)?;
                 app.manage(item);
                 publish_shortcut(app.handle(), None, if available { None } else { Some(format!("The system could not register {RECALL_LABEL}.")) });
             }
@@ -558,6 +690,7 @@ fn main() {
                 .menu(&menu).show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "workspace" => reveal(app, "workspace"), "chats" => reveal(app, "chats"),
+                    "talk" => { let _ = show_talk(app); },
                     "both" => { reveal(app, "workspace"); reveal(app, "chats"); }, "quit" => app.exit(0),
                     #[cfg(any(windows, target_os = "macos"))]
                     "win-key" => {
@@ -572,7 +705,7 @@ fn main() {
                 .on_tray_icon_event(|tray, event| { if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event { reveal(tray.app_handle(), "chats"); } })
                 .build(app)?;
             Ok(())
-        })).build(tauri::generate_context!());
+        })).build(context);
     match result {
         Ok(app) => app.run(|app, event| {
             #[cfg(target_os = "macos")]

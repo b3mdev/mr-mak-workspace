@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useT } from '../lib/i18n'
-import { api, reportError } from './client'
+import { api, reportError, windowLabel } from './client'
 import { Icon } from './Icons'
 import { isWindows } from './platform'
 
@@ -45,7 +45,7 @@ export default function BrowserOsSplit({ connected }: { connected: boolean }) {
     pendingCleanup.current = cleanup
     window.addEventListener(resultEvent, receive)
     try {
-      await api('/browseros/split', { requestId })
+      await api('/browseros/split', { requestId, window: windowLabel })
     } catch (error) {
       if (pendingCleanup.current !== cleanup) return
       cleanup()

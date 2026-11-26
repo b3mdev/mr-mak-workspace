@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { api, uploadImage, transcribeDesktopAudio } from './client'
 import { Icon } from './Icons'
 import { ZoomImage } from '../components/ImagePreview'
@@ -10,14 +10,17 @@ import { useT } from '../lib/i18n'
 
 const maxImages = 12
 
-export default function MakComposer({ connected, sending, onSend, inputRef }: {
+export default function MakComposer({ connected, sending, live, onDictating, onSend, inputRef }: {
   connected: boolean
   sending: boolean
+  live: boolean
+  onDictating: (busy: boolean) => void
   onSend: (text: string, images: string[]) => Promise<void>
   inputRef?: React.Ref<HTMLTextAreaElement>
 }) {
   const { t, serviceMessage } = useT()
   const [voiceBusy, setVoiceBusy] = useState(false)
+  const dictationBusy = useCallback((busy: boolean) => { setVoiceBusy(busy); onDictating(busy) }, [onDictating])
   const { info: dictation } = useDictation()
   const [draft, setDraft] = useState('')
   const [images, setImages] = useState<Preview[]>([])
@@ -67,7 +70,7 @@ export default function MakComposer({ connected, sending, onSend, inputRef }: {
       <textarea ref={inputRef} value={draft} rows={2} onChange={event => setDraft(event.target.value)} placeholder={t('voice.composerPlaceholder')} aria-label={t('voice.composerAria')} aria-describedby="mak-compose-hint" disabled={disabled}
         onPaste={event => { const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/')); if (files.length) { event.preventDefault(); void attach(files) } }}
         onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) { event.preventDefault(); event.currentTarget.form?.requestSubmit() } }} />
-      <VoiceInput id="desktop-mak" connected={connected} disabled={disabled} config={dictation} hotkey transcriber={transcribeDesktopAudio} onBusy={setVoiceBusy} onText={(text, recordingId) => { if (voiceIds.current.has(recordingId)) return; voiceIds.current.add(recordingId); setDraft(current => current ? `${current}\n${text}` : text) }} />
+      <VoiceInput id="desktop-mak" connected={connected} disabled={disabled || live} config={dictation} hotkey transcriber={transcribeDesktopAudio} onBusy={dictationBusy} onText={(text, recordingId) => { if (voiceIds.current.has(recordingId)) return; voiceIds.current.add(recordingId); setDraft(current => current ? `${current}\n${text}` : text) }} />
       <button type="submit" title={t('voice.sendToBento')} aria-label={t('voice.sendToBento')} disabled={disabled || voiceBusy || (!draft.trim() && !images.length)}><Icon name="send" size={17} /></button>
     </form>
     <div className="voice-compose-hint" id="mak-compose-hint" role="status">{uploading ? t('voice.savingInbox') : t('voice.composerHint')}</div>

@@ -1,4 +1,4 @@
-//! Two Shell identities inside one application; the Tauri data identifier stays unchanged.
+//! Stable Shell identities inside one application; the Tauri data identifier stays unchanged.
 use std::{fs, hash::{Hash, Hasher}, path::{Path, PathBuf}, sync::Mutex};
 use tauri::Manager;
 use windows::{core::{HSTRING, Interface}, Win32::{Foundation::HWND, Storage::EnhancedStorage::*,
@@ -43,7 +43,11 @@ pub fn set_window(window: &tauri::WebviewWindow) -> Result<(), Box<dyn std::erro
     window.set_icon(tauri::image::Image::from_bytes(png)?)?;
     let icon = icon_path(app, label)?;
     let command = format!("\"{}\" --show {label}", std::env::current_exe()?.display());
-    let title = if label == "chats" { "Bento Workspace — Chats" } else { "Bento Workspace" };
+    let title = match label {
+        "chats" => "Bento Workspace — Chats",
+        "talk" => "Talk to Bento",
+        _ => "Bento Workspace",
+    };
     unsafe {
         let hwnd = window.hwnd()?.0;
         let dpi = GetDpiForWindow(hwnd);

@@ -140,7 +140,7 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
       return true
     })
     const resize = () => {
-      if (!host.current?.clientWidth || !host.current?.clientHeight) return
+      if (!ready || !document.hasFocus() || document.visibilityState !== 'visible' || !host.current?.clientWidth || !host.current?.clientHeight) return
       fit.fit()
       sendEvent({ type: 'resize', id, cols: terminal.cols, rows: terminal.rows })
     }
@@ -149,6 +149,9 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
       if (event.type === 'connected') subscribe()
       if (event.type === 'disconnected') ready = false
       if (event.type === 'screen-cleared' && event.id === id) subscribe()
+      if (event.type === 'terminal-resized' && event.id === id && event.cols && event.rows && !document.hasFocus()) {
+        terminal.resize(event.cols, event.rows)
+      }
       if (event.type === 'snapshot' && event.session?.id === id) {
         sequence = event.sequence ?? 0
         terminal.reset()
@@ -213,9 +216,10 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
     element.addEventListener('paste', paste, true)
     const observer = new ResizeObserver(resize); observer.observe(host.current)
     subscribe()
-    const focus = () => focusIdle()
+    const focus = () => { resize(); focusIdle() }
     window.addEventListener('focus', focus)
     return () => {
+      sendEvent({ type: 'unsubscribe', id })
       off(); input.dispose(); clipboard.dispose(); dropCopy(); observer.disconnect()
       element.removeEventListener('pointerdown', selectionStart, true); element.removeEventListener('pointerup', selectionEnd, true); element.removeEventListener('keydown', copyGesture, true)
       element.removeEventListener('click', multipleClick, true)
@@ -235,7 +239,13 @@ export default function TerminalPane({ id, agent, fontSize, appearance, optionMe
     if (terminalRef.current) terminalRef.current.options.macOptionIsMeta = optionMeta
   }, [id, agent, optionMeta])
   useEffect(() => {
-    if (terminalRef.current) { terminalRef.current.options.fontSize = fontSize; fitRef.current?.fit(); sendEvent({ type: 'resize', id, cols: terminalRef.current.cols, rows: terminalRef.current.rows }) }
+    const terminal = terminalRef.current
+    if (!terminal) return
+    terminal.options.fontSize = fontSize
+    if (document.hasFocus() && document.visibilityState === 'visible') {
+      fitRef.current?.fit()
+      sendEvent({ type: 'resize', id, cols: terminal.cols, rows: terminal.rows })
+    }
   }, [fontSize, id])
   useEffect(() => {
     const focus = (event: Event) => { if ((event as CustomEvent<{ id: string }>).detail.id === id) terminalRef.current?.focus() }

@@ -42,9 +42,10 @@ export interface LocalContext {
   day: { date: string; timeZone: string; observedAt: string }
   profile: ContextSource[]; daily: ContextSource
 }
-export interface Settings { defaultAgent: AgentId; transcribeProvider?: 'local' | 'openai' | 'openrouter' | 'off'; defaultBypass: boolean; defaultEffort?: Effort; terminalFontSize?: number; terminalAppearance?: 'focus' | 'original'; workspaceTheme?: ThemePreference; chatTheme?: ThemePreference; uiLanguage?: UiLanguage; selectedId?: string | null; coordinatorEffort?: 'medium' | 'high'; voiceName?: string; voiceStyle?: string; handoffAfter?: number; handoffAt?: number; terminalOptionMeta?: boolean; collapsedGroups?: string[]; groupColors?: Record<string, string>; systemEvents?: SystemEventsMode }
+export interface Settings { defaultAgent: AgentId; transcribeProvider?: 'local' | 'openai' | 'openrouter' | 'off'; defaultBypass: boolean; defaultEffort?: Effort; terminalFontSize?: number; terminalAppearance?: 'focus' | 'original'; workspaceTheme?: ThemePreference; chatTheme?: ThemePreference; uiLanguage?: UiLanguage; selectedId?: string | null; coordinatorEffort?: 'medium' | 'high'; voiceName?: string; voiceStyle?: string; showTalkMascot?: boolean; handoffAfter?: number; handoffAt?: number; terminalOptionMeta?: boolean; collapsedGroups?: string[]; groupColors?: Record<string, string>; systemEvents?: SystemEventsMode }
 export type SystemEventsMode = 'full' | 'compact' | 'hidden'
-export interface VoiceOwner { clientId: string; surface: 'chats' | 'workspace' }
+export interface VoiceOwner { clientId: string; surface: 'talk' }
+export interface ChatScope { kind: 'group' | 'project' | 'session'; value: string; label: string }
 export interface FileEntry { name: string; path: string; directory: boolean; size: number; modifiedAt: string | null }
 export interface Folder { path: string; parent: string; entries: FileEntry[]; truncated: boolean; mode: string }
 export interface FolderMapData { path: string; name: string; parent: string; size: number; complete: boolean; children: { name: string; path: string; directory: boolean; size: number; files: number }[] }
@@ -52,13 +53,13 @@ export interface Preview { path: string; name: string; size: number; kind: 'docu
 export interface DesktopState {
   ready: boolean; connected: boolean; error: string | null; repo: string; contentBase: string
   agents: AgentInfo[]; sessions: ChatSession[]; selectedId: string | null; notices: Notice[]; notifications: BentoNotification[]
-  settings: Settings; coordinator: string; coordinatorConversation: CoordinatorConversation; voice: { configured: boolean; owner: VoiceOwner | null }
+  chatScope: ChatScope | null; settings: Settings; coordinator: string; coordinatorConversation: CoordinatorConversation; voice: { configured: boolean; owner: VoiceOwner | null }
   operations: Operation[]; preview: Preview | null
   voiceHistory: { id: string; at: string; captions: { role: 'user' | 'assistant'; text: string; start: number; end: number }[] }[]
 }
 export interface ServiceEvent {
-  type: string; id?: string; data?: string; sequence?: number; session?: ChatSession; sessions?: ChatSession[]
+  type: string; id?: string; data?: string; sequence?: number; cols?: number; rows?: number; session?: ChatSession; sessions?: ChatSession[]
   selectedId?: string; sessionId?: string; state?: string; error?: string; notice?: Notice
   notifications?: BentoNotification[]; operation?: Operation; settings?: Settings; owner?: VoiceOwner | null; window?: string; route?: string; preview?: Preview; handoff?: Handoff
-  coordinatorConversation?: CoordinatorConversation; operations?: Operation[]; voiceHistory?: DesktopState['voiceHistory']; voiceOwner?: VoiceOwner | null
+  chatScope?: ChatScope | null; coordinatorConversation?: CoordinatorConversation; operations?: Operation[]; voiceHistory?: DesktopState['voiceHistory']; voiceOwner?: VoiceOwner | null
 }

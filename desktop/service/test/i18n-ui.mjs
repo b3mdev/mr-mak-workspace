@@ -196,7 +196,7 @@ try {
   await expect(chats.getByRole('button', { name: /Histórico/ })).toBeVisible();
   await expect(chats.getByRole('button', { name: 'Abrir seu primeiro chat' })).toBeVisible();
 
-  // Check Chats dialogs: New chat, History, Chat appearance popover, Mobile access, VoiceDock.
+  // Check Chats dialogs and the dedicated Talk to Bento surface.
   await chats.getByRole('button', { name: 'Novo chat', exact: true }).click();
   await expect(chats.getByRole('heading', { name: 'Novo chat', exact: true })).toBeVisible();
   await expect(chats.getByRole('button', { name: 'Abrir chat' })).toBeVisible();
@@ -215,12 +215,25 @@ try {
   await expect(chats.getByRole('heading', { name: 'Configurações do celular', exact: true })).toBeVisible();
   await chats.keyboard.press('Escape');
 
-  await chats.getByRole('button', { name: 'Alternar conversa', exact: true }).click();
-  await expect(chats.locator('.voice-panel')).toBeVisible();
-  await expect(chats.locator('.voice-tabs')).toContainText('Conversa');
-  await chats.getByRole('button', { name: /^Notificações/ }).click();
-  await expect(chats.getByRole('region', { name: 'Notificações' })).toBeVisible();
-  await chats.getByRole('button', { name: 'Alternar conversa', exact: true }).click();
+  await expect(chats.getByRole('button', { name: 'Falar com o Bento', exact: true })).toBeVisible();
+  await expect(chats.locator('.voice-panel')).toHaveCount(0);
+  await chats.getByRole('button', { name: 'Nova janela de Chats', exact: true }).click();
+  const newWindow = chats.getByRole('dialog', { name: 'Nova janela de Chats' });
+  await expect(newWindow.getByLabel('Mostrar nesta janela')).toHaveValue('all');
+  await chats.keyboard.press('Escape');
+
+  const talk = await desktopContext.newPage();
+  talk.on('pageerror', error => errors.push('talk: ' + error.message));
+  await talk.setViewportSize({ width: 355, height: 430 });
+  await talk.goto(service.urls.talk);
+  await expect(talk.locator('.talk-panel')).toBeVisible();
+  await expect(talk.locator('.voice-tabs')).toContainText('Conversa');
+  await talk.getByRole('button', { name: /^Notificações/ }).click();
+  await expect(talk.getByRole('region', { name: 'Notificações' })).toBeVisible();
+  await expect(talk.getByRole('button', { name: 'Resetar contexto', exact: true })).toBeVisible();
+  await expect(talk.getByRole('checkbox', { name: 'Mostrar mascote' })).toBeVisible();
+  assert.ok(await talk.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await talk.close();
 
   const chatsOverflow = await chats.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   assert.ok(chatsOverflow <= 1, `Chats 620px overflow in pt-BR: ${chatsOverflow}px`);

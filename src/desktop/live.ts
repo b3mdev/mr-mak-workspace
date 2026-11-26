@@ -1,9 +1,9 @@
-import { api, clientId, desktopState, surface } from './client'
+import { api, clientId, desktopState } from './client'
 import type { CoordinatorConversation, Operation } from './types'
 import { tNow } from '../lib/i18n/translate'
 
 export interface Caption { role: 'user' | 'assistant'; text: string; start: number; end: number }
-export interface LiveState { status: 'off' | 'connecting' | 'live' | 'closing' | 'error'; error: string; captions: Caption[]; startedAt: number | null; audible: boolean }
+export interface LiveState { status: 'off' | 'connecting' | 'live' | 'closing' | 'error'; error: string; captions: Caption[]; startedAt: number | null; audible: boolean; speaking: boolean; thinking: boolean }
 interface LiveEvent { type: string; delta?: string; start_ms?: number; end_ms?: number; offset_ms?: number; delegation?: { id: string }; session?: { id: string }; error?: { message?: string }; message?: string }
 
 // Live caps each appended message at 500 tokens. A 400-byte UTF-8 ceiling
@@ -18,11 +18,16 @@ function boundedAppend(text: string) {
 }
 
 export class LiveVoice {
-  state: LiveState = { status: 'off', error: '', captions: [], startedAt: null, audible: true }
+  state: LiveState = { status: 'off', error: '', captions: [], startedAt: null, audible: true, speaking: false, thinking: false }
   private peer: RTCPeerConnection | null = null
   private channel: RTCDataChannel | null = null
   private microphone: MediaStream | null = null
   private audio = new Audio()
+  private audioContext: AudioContext | null = null
+  private speechTimer = 0
+  private pendingDelegations = 0
+  private lease: Promise<unknown> = Promise.resolve()
+  private microphoneRequest: Promise<MediaStream> | null = null
   private listeners = new Set<() => void>()
   private generation = 0
   private ready = false
@@ -63,8 +68,13 @@ export class LiveVoice {
     this.update({ status: 'off', error: '', captions: [], startedAt: null, audible: true })
   }
   async start() {
-    if (['live', 'connecting', 'closing'].includes(this.state.status)) return
+    if (this.microphoneRequest || ['live', 'connecting', 'closing'].includes(this.state.status)) return
     const generation = ++this.generation
+    // Unlock the playback analyser while the start button still has user activation.
+    try {
+      this.audioContext = new AudioContext()
+      void this.audioContext.resume().catch(() => {})
+    } catch { /* Voice can still play back without the analyser. */ }
     const connectionId = this.connectionId = crypto.randomUUID()
     const conversation = this.conversation = desktopState().coordinatorConversation
     this.sessionId = ''
@@ -72,11 +82,24 @@ export class LiveVoice {
     this.inputFragments = []; this.nextInputSequence = 0; this.lastHandledSequence = -1
     this.delegated.clear(); this.lastContext = ''; this.ready = false
     try {
-      const microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+      const claim = this.lease.then(() => {
+        if (generation === this.generation) return api('/live/claim', { clientId, connectionId, contextRevision: conversation.contextRevision })
+      })
+      this.lease = claim.catch(() => {})
+      await claim
+      if (generation !== this.generation) return
+      this.microphoneRequest = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+      const microphone = await this.microphoneRequest.finally(() => { this.microphoneRequest = null })
       if (generation !== this.generation) { microphone.getTracks().forEach(track => track.stop()); return }
       this.microphone = microphone
       const peer = new RTCPeerConnection(); this.peer = peer
-      peer.ontrack = event => { this.audio.srcObject = new MediaStream([event.track]); this.audio.play().catch(() => this.update({ audible: false })) }
+      peer.ontrack = event => {
+        if (generation !== this.generation || event.track.kind !== 'audio') return
+        const stream = event.streams[0] || new MediaStream([event.track])
+        this.audio.srcObject = stream
+        this.audio.play().catch(() => { if (generation === this.generation) this.update({ audible: false }) })
+        this.observeSpeech(stream)
+      }
       peer.onconnectionstatechange = () => { if (generation === this.generation && ['failed', 'closed'].includes(peer.connectionState) && this.state.status !== 'off') this.fail(tNow('live.connectionEnded')) }
       microphone.getAudioTracks().forEach(track => peer.addTrack(track, microphone))
       const channel = peer.createDataChannel('oai-events'); this.channel = channel
@@ -89,12 +112,32 @@ export class LiveVoice {
         peer.addEventListener('icegatheringstatechange', changed); changed()
       })
       if (generation !== this.generation) return
-      const result = await api<{ session: { id: string }; transport: { sdp: string } }>('/live/session', { sdp: peer.localDescription?.sdp, clientId, connectionId, surface, contextRevision: conversation.contextRevision })
+      const result = await api<{ session: { id: string }; transport: { sdp: string } }>('/live/session', { sdp: peer.localDescription?.sdp, clientId, connectionId, contextRevision: conversation.contextRevision })
       if (generation !== this.generation) { await api('/live/release', { clientId, connectionId }); return }
       this.sessionId = result.session.id
       this.startTimer = window.setTimeout(() => this.fail(tNow('live.openAiDidNotStart')), 25000)
       await peer.setRemoteDescription({ type: 'answer', sdp: result.transport.sdp })
     } catch (error) { if (generation === this.generation) this.fail(error instanceof Error ? error.message : String(error)) }
+  }
+  private observeSpeech(stream: MediaStream) {
+    const context = this.audioContext
+    if (!context) return
+    const source = context.createMediaStreamSource(stream)
+    const analyser = context.createAnalyser()
+    analyser.fftSize = 512
+    source.connect(analyser)
+    const samples = new Float32Array(analyser.fftSize)
+    let lastSpeech = -Infinity
+    clearInterval(this.speechTimer)
+    this.speechTimer = window.setInterval(() => {
+      const now = performance.now()
+      if (this.ready && !this.audio.paused && !this.audio.muted && this.audio.volume > 0 && context.state === 'running') {
+        analyser.getFloatTimeDomainData(samples)
+        if (samples.some(value => Math.abs(value) >= 0.018)) lastSpeech = now
+      }
+      const speaking = now - lastSpeech < 250
+      if (speaking !== this.state.speaking) this.update({ speaking })
+    }, 80)
   }
   private receive(event: LiveEvent, generation: number) {
     if (event.type === 'session.started') {
@@ -133,12 +176,18 @@ export class LiveVoice {
     if (!text) { this.append('commentary', 'No complete user transcript was available for this request. Ask the user to repeat the instruction briefly.', id); return }
     this.lastHandledSequence = Math.max(...newInput.map(item => item.sequence))
     this.append('thinking', 'The requested action is pending. Wait for the verified result. Do not narrate internal routing or repeat a progress phrase.', id)
-    const operation = await api<Operation>('/coordinator', { id: `${this.sessionId}:${id}`, text, selectedId: desktopState().selectedId, contextRevision: this.conversation?.contextRevision, conversation: captions.slice(-20).map(item => `${item.role}: ${item.text}`).join('\n') })
-    if (generation !== this.generation) return
-    const result = operation.result || 'No result was returned.'
-    const commentary = operation.route === 'notification' ? operation.voiceResult || result : `${operation.status}: ${result}`
-    this.append('commentary', commentary, id)
-    this.context()
+    ++this.pendingDelegations
+    this.update({ thinking: true })
+    try {
+      const operation = await api<Operation>('/coordinator', { id: `${this.sessionId}:${id}`, text, selectedId: desktopState().selectedId, contextRevision: this.conversation?.contextRevision, conversation: captions.slice(-20).map(item => `${item.role}: ${item.text}`).join('\n') })
+      if (generation !== this.generation) return
+      const result = operation.result || 'No result was returned.'
+      const commentary = operation.route === 'notification' ? operation.voiceResult || result : `${operation.status}: ${result}`
+      this.append('commentary', commentary, id)
+      this.context()
+    } finally {
+      if (generation === this.generation && --this.pendingDelegations === 0) this.update({ thinking: false })
+    }
   }
   stop() {
     if (this.state.status === 'connecting') { this.cleanup(); this.update({ status: 'off', startedAt: null }); return }
@@ -149,8 +198,13 @@ export class LiveVoice {
       this.closeTimer = window.setTimeout(() => this.fail(tNow('live.stoppedUnconfirmed')), 15000)
     } else { this.cleanup(); this.update({ status: 'off', startedAt: null }) }
   }
-  async enablePlayback() { try { await this.audio.play(); this.update({ audible: true }) } catch { this.update({ error: tNow('live.enableAudioRetry') }) } }
-  disconnect() { if (['live', 'connecting'].includes(this.state.status)) { this.cleanup(); this.update({ status: 'error', error: tNow('live.localConnectionLost'), startedAt: null }) } }
+  close() {
+    if (!this.connectionId) return
+    this.cleanup()
+    this.update({ status: 'off', startedAt: null })
+  }
+  async enablePlayback() { try { await this.audioContext?.resume().catch(() => {}); await this.audio.play(); this.update({ audible: true }) } catch { this.update({ error: tNow('live.enableAudioRetry') }) } }
+  disconnect() { if (['live', 'connecting', 'closing'].includes(this.state.status)) { this.cleanup(); this.update({ status: 'error', error: tNow('live.localConnectionLost'), startedAt: null }) } }
   private fail(message: string) { this.cleanup(); this.update({ status: 'error', error: message, startedAt: null }) }
   private saveTranscript() {
     if (this.sessionId && this.state.captions.length) api('/live/transcript', { id: this.sessionId, conversationId: this.conversation?.conversationId, captions: this.state.captions.slice(-50).map(item => ({ ...item, text: item.text.slice(0, 1000) })) }).catch(() => {})
@@ -164,10 +218,16 @@ export class LiveVoice {
     this.channel?.close(); this.channel = null; this.peer?.close(); this.peer = null
     this.audio.pause(); this.audio.srcObject = null
     // keepalive: cleanup also runs on pagehide, and WebKit cancels ordinary requests from a closing page.
-    if (this.connectionId) api('/live/release', { clientId, connectionId: this.connectionId }, undefined, { keepalive: true }).catch(() => {})
+    const connectionId = this.connectionId
+    if (connectionId) this.lease = this.lease.then(() => api('/live/release', { clientId, connectionId }, undefined, { keepalive: true })).catch(() => {})
     this.connectionId = ''; this.sessionId = ''
+    this.pendingDelegations = 0
+    clearInterval(this.speechTimer)
+    void this.audioContext?.close().catch(() => {})
+    this.audioContext = null
+    this.update({ speaking: false, thinking: false })
   }
 }
 
 export const liveVoice = new LiveVoice()
-window.addEventListener('pagehide', () => liveVoice.stop())
+window.addEventListener('pagehide', () => liveVoice.close())

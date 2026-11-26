@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AgentInfo, ChatSession } from './types'
-import { api, reportError } from './client'
+import { api, openChatWindow, reportError } from './client'
 import { chatActivityLabel } from './chatActivity'
 import { Icon } from './Icons'
 import SessionLogo from './SessionLogo'
@@ -161,6 +161,7 @@ export default function ChatTabs({ items, selectedId, agents, groups, collapsed,
     {menu && <div className="tab-menu" role="menu" style={{ left: Math.max(4, Math.min(menu.x, window.innerWidth - 260)), top: Math.max(4, Math.min(menu.y, window.innerHeight - (menu.kind === 'tab' ? 500 : 290))) }}>
       {menu.kind === 'tab' ? <>
         <strong>{menu.item.name}</strong>
+        <button type="button" role="menuitem" onClick={() => { const id = menu.item.id; setMenu(null); void openChatWindow({ kind: 'session', value: id }) }}>{t('windows.openChat')}</button>
         {rename === null ? <button type="button" role="menuitem" onClick={() => setRename(menu.item.name)}>{t('chats.renameChat')}</button> : <form className="tab-menu-rename" onSubmit={event => { event.preventDefault(); if (rename.trim()) patch(menu.item.id, { name: rename.trim() }) }}><input autoFocus value={rename} maxLength={100} aria-label={t('chats.englishChatNameAria')} onChange={event => setRename(event.target.value)} /><button type="submit">{t('common.save')}</button></form>}
         <button type="button" role="menuitem" onClick={() => patch(menu.item.id, { pinned: !menu.item.pinned })}>{menu.item.pinned ? t('chats.unpinFromHistory') : t('chats.pinInHistory')}</button>
         <button type="button" role="menuitem" onClick={() => { setMenu(null); mark(menu.item) }}>{menu.item.unread ? t('tabs.markRead') : t('tabs.markUnread')}</button>
@@ -177,6 +178,7 @@ export default function ChatTabs({ items, selectedId, agents, groups, collapsed,
         <button type="button" role="menuitem" onClick={() => { setMenu(null); close(menu.item.id) }}>{t('chats.closeTabKeepHistory')}</button>
       </> : <>
         <strong>{menu.group.name}</strong>
+        <button type="button" role="menuitem" onClick={() => { const name = menu.group.name; setMenu(null); if (name) void openChatWindow({ kind: 'group', value: name }) }}>{t('windows.openGroup')}</button>
         {rename === null ? <button type="button" role="menuitem" onClick={() => setRename(menu.group.name)}>{t('tabs.renameGroup')}</button> : (() => {
           // Another group's name merges the two, so the button says so.
           const to = rename.trim().replace(/\s+/g, ' ')

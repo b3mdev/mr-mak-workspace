@@ -1,6 +1,6 @@
 [package]
 name = "mrmak-workspace"
-version = "0.6.7"
+version = "0.6.8"
 description = "Bento Workspace and independent agent terminals"
 authors = ["Bento Workspace contributors"]
 edition = "2021"

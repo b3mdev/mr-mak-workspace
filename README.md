@@ -339,13 +339,24 @@ full skills. Run `npm run skills:sync` after editing the maintained source.
 Copy a skill together with its referenced resources; keep `.env`, job receipts
 and account configuration private.
 
+## Chats windows and Talk to Bento
+
+Use **New Chats window** to open all chats, a group, or a project folder in a separate
+window. A group's context menu can open it directly. Each window keeps its own
+selected chat and filter. Terminal sessions, conversation drafts, and history are
+shared. Closing a window leaves its chats running.
+
+Open **Talk to Bento** from Chats, Workspace, or the tray to use the shared text
+and voice assistant. The header shows the assistant's current state.
+**Show mascot** toggles the existing Bento mark.
+Closing this window releases its microphone and keeps the conversation and draft.
+
 ## Optional voice and connections
 
-You can work entirely through the CLI chats. The floating nose adds an optional
-voice assistant: OpenAI Live supplies the voice connection over API, and the
-coordinator uses your signed-in Codex CLI. Voice API usage is billed separately
-from a CLI subscription. The coordinator uses your Codex model configuration
-unless you set `MRMAK_COORDINATOR_MODEL` in `.env`.
+OpenAI Live supplies the voice connection over API, and the coordinator uses
+your signed-in Codex CLI. Voice API usage is billed separately from a CLI
+subscription. The coordinator uses your Codex model configuration unless you
+set `MRMAK_COORDINATOR_MODEL` in `.env`.
 
 fal.ai, Higgsfield and other providers are optional and use your own accounts.
 MCP configuration starts empty. The MCP panel explains where connections are
