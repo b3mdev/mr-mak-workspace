@@ -125,7 +125,7 @@ try {
   const finished = 'continuity-finished-' + shellProcess.pid;
   const windowsShell = 'Write-Output (\'continuity-\' + \'begun-' + shellProcess.pid + '\'); Start-Sleep -Seconds 3; Write-Output (\'continuity-\' + \'finished-' + shellProcess.pid + '\')';
   const unixShell = "printf '%s%s\\n' continuity- begun-" + shellProcess.pid + "; sleep 3; printf '%s%s\\n' continuity- finished-" + shellProcess.pid;
-  service.sessions.input(shell.id, process.platform === 'win32' ? windowsShell : unixShell, { submit: true });
+  service.sessions.input(shell.id, (process.platform === 'win32' ? windowsShell : unixShell) + '\r');
   for (const page of [group, folder]) await expect(page.locator('.xterm-rows')).toContainText(begun);
 
   await group.bringToFront();

@@ -295,7 +295,9 @@ try {
   b.complete('result-b', 'The draft layout is ready.');
   externalEvents = [{ key: 'fixture-id', app: 'Synthetic Planner', title: 'Offline Render', kind: 'question' }];
   refreshExternal();
-  await chats.waitForFunction(() => document.querySelector('.chats-header-actions [aria-description="Pending notifications: 3"]'));
+  const notificationLauncher = await context.newPage();
+  await notificationLauncher.goto(service.urls.workspace);
+  await notificationLauncher.waitForFunction(() => document.querySelector('.talk-workspace-launcher[aria-description="Pending notifications: 3"]'));
   const notificationPeer = await context.newPage();
   await notificationPeer.goto(service.urls.talk);
   const notificationsTab = owner => owner.getByRole('button', { name: /^Notifications/ });
