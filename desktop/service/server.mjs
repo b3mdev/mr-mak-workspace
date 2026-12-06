@@ -21,6 +21,7 @@ import { CardDocuments } from './card-documents.mjs';
 import { QuickActions } from './quick-actions.mjs';
 import { defaultVoiceStyle, voiceSession } from './voice-profile.mjs';
 import { DesktopSidebar, NativeSettings } from './native-settings.mjs';
+import { MausBot } from './integrations/mausbot.mjs';
 import { McpInventory } from './mcp.mjs';
 import { body, equalSecret, json, publicError, readJson, realFile, saveJson, secret } from './util.mjs';
 import { ProjectAdapterRegistry } from './project-adapters/registry.mjs';
@@ -65,6 +66,7 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
   const knowledge = new KnowledgeManager(library, knowledgeProviders);
   const projects = new ProjectAdapterRegistry();
   const integrations = await new IntegrationManager(stateDir).init();
+  const mausbot = new MausBot({ stateDir });
   const mcp = new McpInventory(repo, mcpOptions);
   const chatSkills = new ChatSkills({ ...mcpOptions, ...chatSkillOptions });
   const sessions = await new Sessions(repo, stateDir, { chatSkills }).init();
@@ -289,6 +291,8 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
   coordinator.on('error-detail', error => broadcast('service-error', { error }));
   sessions.on('session', session => { broadcast('session', { session }); integrations.publish('session', { event: session.status, session }).catch(() => {}); });
   sessions.on('screen-cleared', ({ id }) => broadcast('screen-cleared', { id }));
+  mausbot.on('job', job => broadcast('mausbot-job', { job }));
+  await mausbot.init();
   sessions.on('terminal-resized', event => {
     for (const ws of clients) if (ws.sessionId === event.id) send(ws, 'terminal-resized', event);
   });
@@ -387,6 +391,16 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
         if (method === 'GET' && url.pathname === '/api/knowledge/document') return json(response, 200, await knowledge.retrieve(url.searchParams.get('provider') || '', url.searchParams.get('ref') || '', url.searchParams.get('offset')));
         if (method === 'GET' && url.pathname === '/api/integrations') return json(response, 200, { providers: integrations.list(), bindings: integrations.bindings.map(({ providerId, externalId, workspaceId, boundAt }) => ({ providerId, externalId, workspaceId, boundAt })) });
         if (method === 'POST' && url.pathname === '/api/integrations/bind') return json(response, 200, await integrations.bind(data));
+        if (method === 'GET' && url.pathname === '/api/mausbot/status') return json(response, 200, await mausbot.status());
+        if (method === 'POST' && url.pathname === '/api/mausbot/enable') return json(response, 200, await mausbot.setEnabled(data.enabled === true));
+        if (method === 'GET' && url.pathname === '/api/mausbot/bots') return json(response, 200, await mausbot.bots());
+        if (method === 'GET' && url.pathname === '/api/mausbot/project') return json(response, 200, await mausbot.project(url.searchParams.get('path')));
+        if (method === 'POST' && url.pathname === '/api/mausbot/project/bind') return json(response, 200, await mausbot.bind(data));
+        if (method === 'POST' && url.pathname === '/api/mausbot/project/unbind') return json(response, 200, await mausbot.unbind(data));
+        if (method === 'POST' && url.pathname === '/api/mausbot/jobs') return json(response, 200, await mausbot.createJob(data));
+        if (method === 'POST' && url.pathname === '/api/mausbot/jobs/retry') return json(response, 200, await mausbot.retry(data.id));
+        if (method === 'POST' && url.pathname === '/api/mausbot/jobs/cancel') return json(response, 200, await mausbot.cancel(data.id));
+        if (method === 'POST' && url.pathname === '/api/mausbot/jobs/save') { const saved = await mausbot.saveResult(data); broadcast('workspace-changed', {}); return json(response, 200, saved); }
         if (method === 'GET' && url.pathname === '/api/native/settings') return json(response, 200, nativeSettings.value);
         if (method === 'GET' && url.pathname === '/api/mcp') return json(response, 200, await mcp.list());
         if (method === 'POST' && url.pathname === '/api/mcp/check') return json(response, 200, await mcp.check(data.id));
@@ -744,7 +758,7 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
   try { watcher = watch(path.join(repo, 'workspace', 'workspace.json'), () => broadcast('workspace-changed', {})); watcher.on('error', () => {}); } catch { /* Registry may be created after first setup. */ }
   const restoreTimer = restoreSessions ? setTimeout(() => sessions.restore().catch(error => sessions.emit('service-error', error)), 100) : null;
   return {
-    origin, contentOrigin: files.origin, token, sessions, coordinator, quick, notifications, workspace, cards, files, projects, knowledge, integrations, mobile,
+    origin, contentOrigin: files.origin, token, sessions, coordinator, quick, notifications, workspace, cards, files, projects, knowledge, integrations, mausbot, mobile,
     urls: { workspace: `${origin}/?desktop=1&surface=workspace&token=${token}`, chats: `${origin}/?desktop=1&surface=chats&token=${token}`, talk: `${origin}/?desktop=1&surface=talk&token=${token}` },
       nativeMessage: event => {
         if (event.type === 'window-closed') chatWindows.delete(event.window);
@@ -755,7 +769,7 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
         if (closing) return; closing = true; mcp.close(); nativeSettings.close(); sidebar.close(); await files.writes.catch(() => {});
       stopTelegramWork(); await telegram.close();
       watcher?.close(); clearTimeout(restoreTimer); releaseVoice(); await coordinator.close(); await notifications.close(); clearTimeout(settingsTimer); await saveSettings(); await transcriptSave; await quick.saves; await workspace.writes;
-      dictation.close(); await network.close(); await mobile.close();
+      dictation.close(); await mausbot.close(); await network.close(); await mobile.close();
       for (const ws of wss.clients) ws.terminate();
       wss.close(); await sessions.close();
       server.closeAllConnections(); contentServer.closeAllConnections();
