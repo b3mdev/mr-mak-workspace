@@ -1,5 +1,6 @@
 import type { WorkspaceEntity } from '../types'
 import { isDesktop } from '../desktop/client'
+import MausBotAction from '../desktop/MausBotPanel'
 import BrowserSettings from './BrowserSettings'
 import { EntityStatusButton } from './EntityControls'
 import { LanguageToggle } from './LanguagePicker'
@@ -27,6 +28,7 @@ export default function Topbar({ entity, stepIndex, onStep, onHome, reportUrl }:
             <span className="crumb-sep">/</span>
             <span className="crumb-current">{entity.title}</span>
             <EntityStatusButton entity={entity} />
+            {isDesktop && <MausBotAction folder={entity.folder} title={entity.title} />}
           </>
         )}
         {!isDesktop && <BrowserSettings />}
