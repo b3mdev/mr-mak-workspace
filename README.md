@@ -15,11 +15,13 @@ a project and select a conversation to open it directly in Chats. Use **Rede**
 to connect computers on a private Tailscale network and view their task status.
 See the [desktop update guide](docs/getting-started.md#update-an-existing-windows-installation).
 
-**Windows x64:** [Bento Workspace 0.6.7 updater and checksum](https://github.com/b3mdev/mr-mak-workspace/tree/dist/windows-v0.6.7)
-for an existing Mr. Mak Workspace or Bento Workspace 0.6.6 installation.
+**Windows x64:** [Bento Workspace 0.6.9 installer and SHA-256 checksum](https://github.com/b3mdev/mr-mak-workspace/releases/tag/v0.6.9).
+Install it over an existing Bento Workspace installation to update the app.
 
 Keep the windows side by side, or minimize either one independently. You can
 leave Chats in view while working in Blender, a game engine or your browser.
+The **Open Chats** button on Workspace Home shows your existing Chats window.
+On Windows, open **Settings → Desktop sidebar** to dock Talk to Bento and its notification center on the left or right of the primary monitor.
 
 **New in 0.6: [edit Workspace cards yourself](docs/editable-cards.md).** Add
 images, notes and prompts in Gallery or Research views. Agents use the same
@@ -252,7 +254,7 @@ your own agent accounts and any services you want to use.
 
 ## Run the desktop app
 
-On Windows, download the installer from [Releases](https://github.com/witnesstodark/mr-mak-workspace/releases/latest),
+On Windows, download the installer from [Releases](https://github.com/b3mdev/mr-mak-workspace/releases/latest),
 install **Mr. Mak Workspace**, then open **Start Mr. Mak.cmd** in your cloned
 repository. On Linux, build the Tauri desktop target after installing the Node,
 Rust and WebKitGTK prerequisites, then launch the resulting AppImage/deb install

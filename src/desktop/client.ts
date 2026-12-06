@@ -21,6 +21,7 @@ if (isDesktop && token) {
 const listeners = new Set<() => void>()
 const events = new Set<(event: ServiceEvent) => void>()
 let state: DesktopState = {
+  sidebar: { available: false, enabled: false, side: 'left', docked: false },
   ready: false, connected: false, error: null, repo: '', contentBase: '', agents: [], sessions: [], selectedId: null, notices: [], notifications: [],
   chatScope: null, settings: { defaultAgent: 'codex', defaultBypass: false }, coordinator: 'idle', coordinatorConversation: { conversationId: 0, contextRevision: 0 }, voice: { configured: false, owner: null }, operations: [], preview: null, voiceHistory: [],
 }
@@ -127,6 +128,7 @@ function connect() {
     if (event.type === 'selection' && surface !== 'chats') update({ selectedId: event.selectedId || null })
     if (event.type === 'chat-scope') update({ chatScope: event.chatScope || null })
     if (event.notifications) update({ notifications: event.notifications })
+    if (event.sidebar) update({ sidebar: event.sidebar })
     if (event.type === 'session' && event.session) {
       const next = event.session
       update({

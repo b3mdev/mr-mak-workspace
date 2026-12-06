@@ -300,3 +300,11 @@
 .talk-footer{display:flex;justify-content:flex-end;align-items:center;padding:8px 14px 12px;border-top:1px solid color-mix(in srgb,var(--text) 12%,transparent)}
 .talk-voice-button{display:inline-flex;align-items:center;gap:7px}
 .talk-voice-button[aria-pressed='true']{border-color:var(--pink);color:var(--pink)}
+.talk-header-actions{display:flex;align-items:center;gap:4px}
+.talk-sidebar-notifications{max-height:min(35dvh,300px);flex:0 1 auto;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:10px 17px 4px;border-top:1px solid var(--hairline)}
+.talk-sidebar-notifications h2{display:flex;align-items:center;gap:8px;margin:0 0 6px;color:var(--text-bright);font-size:12px;font-weight:600}
+.talk-sidebar-notifications h2 span{padding:1px 5px;border-radius:5px;background:var(--pink-dim);color:var(--text);font-size:10px}
+.talk-sidebar-notifications .desk-muted{padding:4px 0 8px}
+.desktop-sidebar .talk-footer{flex-shrink:0}
+.desktop-sidebar .talk-voice-button{width:100%;justify-content:center}
+.desktop-sidebar .voice-tabs,.desktop-sidebar .coordinator-actions,.desktop-sidebar .voice-settings{flex-wrap:wrap}

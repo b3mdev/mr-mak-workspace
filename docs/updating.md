@@ -8,8 +8,8 @@ conversations.
 ## Application
 
 1. Finish active agent tasks, then choose Quit from Mr. Mak's tray menu.
-2. Download the latest **Mr. Mak Workspace** Windows x64 installer from
-   [Releases](https://github.com/witnesstodark/mr-mak-workspace/releases/latest)
+2. Download the latest **Bento Workspace** Windows x64 installer from
+   [Releases](https://github.com/b3mdev/mr-mak-workspace/releases/latest)
    and run it.
 3. Open the same repository you were using before. Your cards, settings and
    History remain in that folder.

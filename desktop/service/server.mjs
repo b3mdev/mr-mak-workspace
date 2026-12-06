@@ -20,7 +20,7 @@ import { Workspace, metadataPatch } from './workspace.mjs';
 import { CardDocuments } from './card-documents.mjs';
 import { QuickActions } from './quick-actions.mjs';
 import { defaultVoiceStyle, voiceSession } from './voice-profile.mjs';
-import { NativeSettings } from './native-settings.mjs';
+import { DesktopSidebar, NativeSettings } from './native-settings.mjs';
 import { McpInventory } from './mcp.mjs';
 import { body, equalSecret, json, publicError, readJson, realFile, saveJson, secret } from './util.mjs';
 import { ProjectAdapterRegistry } from './project-adapters/registry.mjs';
@@ -129,6 +129,7 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
   const send = (ws, type, value) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type, ...value })); };
   const broadcast = (type, value) => { for (const ws of clients) send(ws, type, value); };
   const nativeSettings = new NativeSettings(native, value => broadcast('native-settings', value));
+  const sidebar = new DesktopSidebar(native, value => broadcast('desktop-sidebar', { sidebar: value }));
   const show = (window, extra = {}) => { native({ type: 'window', action: 'show', window }); broadcast('navigate', { window, ...extra }); };
   const select = id => {
     if (selectedId === id) return;
@@ -361,7 +362,7 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
         if (method === 'GET' && url.pathname === '/api/bootstrap') {
           const keys = parseEnv(await readFile(path.join(repo, '.env'), 'utf8').catch(() => ''));
           const { operations, voiceHistory } = conversationState();
-          return json(response, 200, { repo, contentBase: `${files.origin}/view/${files.repoGrant}`, agents: inventory(), sessions: sessions.list(), settings, selectedId, chatScope: scopeFor(url.searchParams.get('window')), notices, notifications: notifications.publicItems(), coordinator: coordinator.state, coordinatorConversation, voice: { configured: !!(keys.OPENAI_API_KEY || keys.OPENAI_KEY || process.env.OPENAI_API_KEY), owner: voiceOwner }, voiceHistory, operations });
+          return json(response, 200, { repo, contentBase: `${files.origin}/view/${files.repoGrant}`, agents: inventory(), sessions: sessions.list(), settings, sidebar: sidebar.value, selectedId, chatScope: scopeFor(url.searchParams.get('window')), notices, notifications: notifications.publicItems(), coordinator: coordinator.state, coordinatorConversation, voice: { configured: !!(keys.OPENAI_API_KEY || keys.OPENAI_KEY || process.env.OPENAI_API_KEY), owner: voiceOwner }, voiceHistory, operations });
         }
         if (method === 'GET' && url.pathname === '/api/workspace') return json(response, 200, await registry());
         if (method === 'GET' && url.pathname === '/api/workspace/projects') return json(response, 200, await loadGallery());
@@ -390,6 +391,7 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
         if (method === 'GET' && url.pathname === '/api/mcp') return json(response, 200, await mcp.list());
         if (method === 'POST' && url.pathname === '/api/mcp/check') return json(response, 200, await mcp.check(data.id));
         if (method === 'POST' && url.pathname === '/api/native/settings') return json(response, 200, await nativeSettings.set(data.winKey));
+        if (method === 'POST' && url.pathname === '/api/native/sidebar') return json(response, 200, await sidebar.set(data));
         if (method === 'GET' && url.pathname === '/api/recent-projects') return json(response, 200, await projectList());
         if (method === 'POST' && url.pathname === '/api/recent-projects/pin') {
           const project = (await projectList()).find(item => typeof data.path === 'string' && projectKey(item.path) === projectKey(data.path));
@@ -720,7 +722,7 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
           ws.authenticated = true; ws.clientId = message.clientId; ws.surface = message.surface;
           ws.window = ws.surface === 'chats' && chatWindow(message.window) ? message.window : ws.surface;
           clients.add(ws); clearTimeout(authTimer);
-          send(ws, 'connected', { sessions: sessions.list(), selectedId, chatScope: scopeFor(ws.window), notifications: notifications.publicItems(), ...conversationState() }); return;
+          send(ws, 'connected', { sessions: sessions.list(), selectedId, chatScope: scopeFor(ws.window), notifications: notifications.publicItems(), sidebar: sidebar.value, ...conversationState() }); return;
         }
         if (message.type === 'subscribe') {
           ws.sessionId = message.id;
@@ -746,10 +748,11 @@ export async function createService({ repo, uiDir, stateDir, networkStateDir, to
     urls: { workspace: `${origin}/?desktop=1&surface=workspace&token=${token}`, chats: `${origin}/?desktop=1&surface=chats&token=${token}`, talk: `${origin}/?desktop=1&surface=talk&token=${token}` },
       nativeMessage: event => {
         if (event.type === 'window-closed') chatWindows.delete(event.window);
+        else if (event.type === 'desktop-sidebar') sidebar.receive(event);
         else nativeSettings.receive(event);
       },
       async close() {
-        if (closing) return; closing = true; mcp.close(); nativeSettings.close(); await files.writes.catch(() => {});
+        if (closing) return; closing = true; mcp.close(); nativeSettings.close(); sidebar.close(); await files.writes.catch(() => {});
       stopTelegramWork(); await telegram.close();
       watcher?.close(); clearTimeout(restoreTimer); releaseVoice(); await coordinator.close(); await notifications.close(); clearTimeout(settingsTimer); await saveSettings(); await transcriptSave; await quick.saves; await workspace.writes;
       dictation.close(); await network.close(); await mobile.close();

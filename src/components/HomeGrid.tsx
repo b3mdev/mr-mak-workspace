@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { WorkspaceEntity } from '../types'
-import { api, isDesktop, reportError, setPreview, useDesktop } from '../desktop/client'
+import { api, isDesktop, reportError, setPreview, useDesktop, windowAction } from '../desktop/client'
 import { AgentLogo, Icon } from '../desktop/Icons'
 import { projectKey } from '../desktop/chatOrder'
 import type { ChatSession, GalleryProject, Preview, ProjectGallery, ProjectResult } from '../desktop/types'
@@ -203,6 +203,9 @@ export default function HomeGrid({ pinned, grouped, offline, query, onQuery, sea
           <div className="project-brand"><MakLogo size={34} />{t('brand.name')}</div>
           <h1>{t('home.projectsTitle')}</h1>
           <p>{t('home.heroSubtitle')}</p>
+          {isDesktop && <button type="button" className="desk-primary project-open-chats" onClick={() => windowAction('chats')}>
+            <Icon name="chats" size={17} />{t('home.openChats')}
+          </button>}
         </div>
         {lead.length > 0 && <div className="project-hero-art">
           {lead.map(item => <button type="button" key={item.path} onClick={() => setSelected(item)} aria-label={t('home.viewHighlight', { title: projectTitle(item) })}>

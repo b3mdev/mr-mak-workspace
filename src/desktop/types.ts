@@ -50,7 +50,12 @@ export interface FileEntry { name: string; path: string; directory: boolean; siz
 export interface Folder { path: string; parent: string; entries: FileEntry[]; truncated: boolean; mode: string }
 export interface FolderMapData { path: string; name: string; parent: string; size: number; complete: boolean; children: { name: string; path: string; directory: boolean; size: number; files: number }[] }
 export interface Preview { path: string; name: string; size: number; kind: 'document' | 'image' | 'video' | 'audio' | 'text' | 'unsupported' | 'diff' | 'map'; url?: string; text?: string; revision?: string; reason?: string; map?: FolderMapData }
+export type DesktopSidebarSide = 'left' | 'right'
+export interface DesktopSidebarState {
+  available: boolean; enabled: boolean; side: DesktopSidebarSide; docked: boolean; error?: string
+}
 export interface DesktopState {
+  sidebar: DesktopSidebarState
   ready: boolean; connected: boolean; error: string | null; repo: string; contentBase: string
   agents: AgentInfo[]; sessions: ChatSession[]; selectedId: string | null; notices: Notice[]; notifications: BentoNotification[]
   chatScope: ChatScope | null; settings: Settings; coordinator: string; coordinatorConversation: CoordinatorConversation; voice: { configured: boolean; owner: VoiceOwner | null }
@@ -58,6 +63,7 @@ export interface DesktopState {
   voiceHistory: { id: string; at: string; captions: { role: 'user' | 'assistant'; text: string; start: number; end: number }[] }[]
 }
 export interface ServiceEvent {
+  sidebar?: DesktopSidebarState
   type: string; id?: string; data?: string; sequence?: number; cols?: number; rows?: number; session?: ChatSession; sessions?: ChatSession[]
   selectedId?: string; sessionId?: string; state?: string; error?: string; notice?: Notice
   notifications?: BentoNotification[]; operation?: Operation; settings?: Settings; owner?: VoiceOwner | null; window?: string; route?: string; preview?: Preview; handoff?: Handoff

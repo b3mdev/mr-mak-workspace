@@ -10,6 +10,7 @@ import ThemePicker from '../components/ThemePicker'
 import { isMac, shellName } from './platform'
 import { localizeEffort, useT } from '../lib/i18n'
 import TelegramSettings from './TelegramSettings'
+import DesktopSidebarSettings from './DesktopSidebarSettings'
 
 type NativeSettings = { available: boolean; winKey: boolean; label?: string; error?: string }
 export default function WorkspaceSettings({ onClose }: { onClose: () => void }) {
@@ -38,6 +39,7 @@ export default function WorkspaceSettings({ onClose }: { onClose: () => void }) 
   const winKeyName = native.label === 'Win key' ? t('settings.winKeyDefault') : (native.label || (isMac ? '⌃⌥⌘Space' : t('settings.winKeyDefault')))
   return <div className="files-panel workspace-settings"><header><h2>{t('settings.heading')}</h2><button className="desk-icon" onClick={onClose} aria-label={t('settings.close')}><Icon name="close" size={17} /></button></header>
     <div className="settings-scroll"><section><h3>{t('lang.section')}</h3><LanguagePicker /></section><section><h3>{t('settings.appearance')}</h3><ThemePicker /><ThemePicker target="chat" /></section><section><h3>{isMac ? t('settings.shortcutSection') : t('settings.windowsSection')}</h3><label className="setting-toggle"><span>{t('settings.winKeyLabel', { key: winKeyName })}<small>{isMac ? t('settings.winKeyMacDesc') : t('settings.winKeyWinDesc')}</small></span><input type="checkbox" checked={native.winKey} disabled={busy || !native.available} onChange={event => void winKey(event.target.checked)} /></label>{!native.available && <p>{native.error ? serviceMessage(native.error) : t('settings.nativeOnly')}</p>}</section>
+    <DesktopSidebarSettings />
     <section><h3>{t('settings.chatsSection')}</h3><label>{t('settings.defaultAgent')}<select disabled={busy} value={settings.defaultAgent} onChange={event => void change({ defaultAgent: event.target.value as Settings['defaultAgent'] })}><option value="codex">Codex</option><option value="claude">Claude</option><option value="antigravity">Antigravity</option><option value="opencode">OpenCode</option><option value="kimi">Kimi</option><option value="shell">{shellName}</option></select></label>
       <label>{t('settings.defaultEffort')}<select disabled={busy} value={settings.defaultEffort || defaultEffort} onChange={event => void change({ defaultEffort: event.target.value as Effort })}>{efforts.map(([value]) => <option key={value} value={value}>{localizeEffort(lang, value)}</option>)}</select></label><p>{t('settings.defaultEffortHint')}</p>
       <label>{t('settings.terminalTextSize')}<select disabled={busy} value={settings.terminalFontSize || 13} onChange={event => void change({ terminalFontSize: Number(event.target.value) })}>{Array.from({ length: 15 }, (_, i) => i + 10).map(size => <option key={size} value={size}>{size} px</option>)}</select></label>

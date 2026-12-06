@@ -18,7 +18,7 @@ The template has no previous owner's projects, accounts or conversation history.
 
 ## Install the desktop app
 
-On Windows x64, use the installer in GitHub Releases. It bundles the Node
+On Windows x64, use the installer from [GitHub Releases](https://github.com/b3mdev/mr-mak-workspace/releases/latest). It bundles the Node
 runtime and local service and installs for the current Windows user. WebView2
 is installed by its bootstrapper if needed. No administrator terminal is needed
 for ordinary app use.

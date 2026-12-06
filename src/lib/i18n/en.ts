@@ -110,6 +110,7 @@ export const en = {
   'usage.remaining': '{count} remaining',
   'usage.resets': 'Resets {time}',
   'usage.awaitingUpdate': 'Window ended · awaiting update',
+  'home.openChats': 'Open Chats',
   'home.projectsTitle': 'Projects',
   'home.heroSubtitle': 'Results and files from your projects in Bento Workspace, Codex, and Claude Code.',
   'home.sourceAll': 'All',
@@ -370,6 +371,16 @@ export const en = {
   'dictation.needsLocalSetup': 'Local Whisper needs setup on your computer.',
   'dictation.missingKey': '{key} is missing. Add it to the computer workspace .env.',
   'dictation.noAutoSwitch': 'No automatic switch to another provider.',
+
+  'sidebar.heading': 'Desktop sidebar',
+  'sidebar.enable': 'Show desktop sidebar',
+  'sidebar.hint': 'Reserves space on the primary monitor for Talk to Bento.',
+  'sidebar.side': 'Side of screen',
+  'sidebar.left': 'Left',
+  'sidebar.right': 'Right',
+  'sidebar.unavailable': 'The desktop sidebar is available in the Windows desktop app.',
+  'sidebar.unpin': 'Unpin desktop sidebar',
+  'sidebar.changeFailed': 'Could not change the desktop sidebar. Try again.',
 
   // WorkspaceSettings
   'settings.heading': 'Settings',

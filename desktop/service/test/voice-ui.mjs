@@ -1,5 +1,6 @@
 // No microphone, paid model request, native terminal or personal workspace is used.
 import assert from 'node:assert/strict';
+import { expect } from '@playwright/test';
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +18,13 @@ let externalEvents = [], refreshExternal = () => {};
 const external = { id: 'synthetic-planner', enabled: true, snapshot: () => externalEvents,
   subscribe(refresh) { refreshExternal = refresh; return () => {}; } };
 const nativeCalls = [];
-const service = await createService({ repo, uiDir: path.join(root, 'dist'), native: event => nativeCalls.push(event), mcpOptions: { home: repo, env: {} }, notificationSources: [external] });
+const service = await createService({
+  repo, uiDir: path.join(root, 'dist'), mcpOptions: { home: repo, env: {} }, notificationSources: [external],
+  native(event) {
+    nativeCalls.push(event);
+    if (event.type === 'desktop-sidebar') service.nativeMessage({ ...event, available: true, docked: event.enabled });
+  },
+});
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (url, options) => String(url) === 'https://api.openai.com/v1/live/sessions'
   ? Promise.resolve(Response.json({ session: { id: 'fixture-live-session' }, transport: { sdp: 'v=0\r\nanswer' } }, { status: 201 }))
@@ -116,6 +123,11 @@ try {
     { type: 'window', action: 'show', window: 'talk', value: false },
   ]);
 
+  await workspace.getByRole('button', { name: 'Open Chats', exact: true }).click();
+  await expect.poll(() => nativeCalls.filter(event => event.type === 'window' && event.window === 'chats')).toEqual([
+    { type: 'window', action: 'show', window: 'chats', value: false },
+  ]);
+
   await page.goto(service.urls.talk);
   const panel = page.locator('.talk-panel');
   const mascot = panel.locator('header img.mak-logo');
@@ -131,8 +143,8 @@ try {
   const showMascot = page.getByRole('checkbox', { name: 'Show mascot' });
   await showMascot.click(); await mascot.waitFor({ state: 'detached' });
   assert.equal(await showMascot.isChecked(), false);
-  await showMascot.click(); await assistantState('idle');
-  assert.equal(await showMascot.isChecked(), true);
+  await showMascot.click();
+  await expect(showMascot).toBeChecked();
   await mascot.waitFor({ state: 'visible' });
 
   await startVoice.click();
@@ -300,11 +312,43 @@ try {
   await notificationLauncher.waitForFunction(() => document.querySelector('.talk-workspace-launcher[aria-description="Pending notifications: 3"]'));
   const notificationPeer = await context.newPage();
   await notificationPeer.goto(service.urls.talk);
-  const notificationsTab = owner => owner.getByRole('button', { name: /^Notifications/ });
-  await notificationsTab(notificationPeer).click();
-  await notificationPeer.getByRole('button', { name: /Offline Render.*Synthetic Planner.*Read-only/ }).waitFor();
-  await notificationsTab(page).click();
-  await page.getByRole('button', { name: /Atlas Colors.*Codex.*Agent question/ }).waitFor();
+  const floatingNotifications = owner => owner.getByRole('button', { name: /^Notifications/ });
+  await floatingNotifications(notificationPeer).click();
+  await expect(notificationPeer.getByRole('region', { name: 'Notifications', exact: true })).toBeVisible();
+  const openSettings = () => notificationLauncher.getByRole('button', { name: 'Toggle settings', exact: true }).click();
+  await openSettings();
+  await expect(notificationLauncher.getByText('The desktop sidebar is available in the Windows desktop app.')).toBeVisible();
+  service.nativeMessage({ type: 'desktop-sidebar', available: true, enabled: false, side: 'left', docked: false });
+  const enableSidebar = notificationLauncher.getByRole('checkbox', { name: /Show desktop sidebar/ });
+  const sidebarSide = notificationLauncher.getByLabel('Side of screen');
+  const unpin = page.getByRole('button', { name: 'Unpin desktop sidebar' });
+  const micRequests = await page.evaluate(() => {
+    window.fixturePeerBeforeDock = window.fixtureVoice.peer;
+    window.fixtureClientBeforeDock = window.fixtureClientId;
+    return window.fixtureMicRequests;
+  });
+  await expect(sidebarSide).toHaveValue('left');
+  await enableSidebar.click();
+  await expect(enableSidebar).toBeChecked();
+  await expect(unpin).toBeVisible();
+  await sidebarSide.selectOption('right');
+  await expect(sidebarSide).toHaveValue('right');
+  assert.deepEqual(nativeCalls.filter(event => event.type === 'desktop-sidebar').map(({ enabled, side }) => ({ enabled, side })), [
+    { enabled: true, side: 'left' }, { enabled: true, side: 'right' },
+  ]);
+  await page.setViewportSize({ width: 360, height: 640 });
+  await expect(stopVoice).toBeInViewport();
+  const pinnedNotifications = page.getByRole('region', { name: 'Notifications', exact: true });
+  await expect(pinnedNotifications.getByRole('heading', { name: /^Notifications/ })).toBeVisible();
+  await expect(floatingNotifications(page)).toHaveCount(0);
+  await expect(pinnedNotifications.getByRole('button', { name: /Atlas Colors.*Codex.*Agent question/ })).toBeVisible();
+  await expect(notificationPeer.getByRole('button', { name: /Offline Render.*Synthetic Planner.*Read-only/ })).toBeVisible();
+  assert.ok(await page.evaluate(() => {
+    const conversation = document.querySelector('.voice-messages').getBoundingClientRect();
+    const composer = document.querySelector('.voice-compose').getBoundingClientRect();
+    const notifications = document.querySelector('.talk-sidebar-notifications').getBoundingClientRect();
+    return conversation.height > 0 && notifications.top >= composer.bottom;
+  }), 'the pinned notification center is below the visible conversation and composer');
   await page.screenshot({ path: path.join(repo, 'notifications.png') });
   assert.equal(await page.evaluate(() => window.fixtureVoice.sent.filter(item => item.type === 'session.commentary.append').length), 0);
   await page.getByRole('button', { name: /Atlas Colors.*Codex.*Agent question/ }).click();
@@ -348,8 +392,7 @@ try {
   await speak('Send reply to Atlas Layout saying Yes.', 'fixture-blocked', 'Manual attention');
   assert.equal(b.writes.length, 2);
 
-  await notificationsTab(page).click();
-  await page.getByRole('button', { name: /Offline Render.*Read-only/ }).click();
+  await pinnedNotifications.getByRole('button', { name: /Offline Render.*Read-only/ }).click();
   await page.locator('.mak-exchange').last().getByText('Offline Render · Synthetic Planner — external notice', { exact: false }).waitFor();
   await notificationPeer.getByRole('button', { name: /Offline Render.*Read-only/ }).waitFor({ state: 'detached' });
   assert.equal(await page.locator('.talk-panel').getAttribute('data-voice-status'), 'live');
@@ -365,8 +408,20 @@ try {
     const response = await fetch('/api/settings', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }, body: JSON.stringify({ uiLanguage: 'pt-BR' }) });
     if (!response.ok) throw new Error('Could not change fixture interface language');
   }, token);
-  await notificationPeer.getByRole('button', { name: /^Notificações/ }).waitFor();
+  await expect(notificationPeer.getByRole('region', { name: 'Notificações', exact: true })).toBeVisible();
+  await expect(notificationLauncher.getByRole('button', { name: 'Abrir chats', exact: true })).toBeVisible();
   await speak('Liste as notificações', 'fixture-list-pt', 'atenção manual');
+  await page.getByRole('button', { name: 'Desafixar barra lateral do desktop' }).click();
+  await expect(page.locator('.talk-panel.desktop-sidebar')).toHaveCount(0);
+  await expect(notificationPeer.getByRole('button', { name: /^Notificações/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(notificationPeer.locator('.talk-sidebar-notifications')).toHaveCount(0);
+  await expect(notificationLauncher.getByRole('checkbox', { name: /Mostrar barra lateral do desktop/ })).not.toBeChecked();
+  await expect(notificationLauncher.getByLabel('Lado da tela')).toHaveValue('right');
+  assert.deepEqual(await page.evaluate(() => ({
+    samePeer: window.fixtureVoice.peer === window.fixturePeerBeforeDock,
+    sameClient: window.fixtureClientId === window.fixtureClientBeforeDock,
+    micRequests: window.fixtureMicRequests,
+  })), { samePeer: true, sameClient: true, micRequests });
   await notificationPeer.close();
   assert.deepEqual(errors, []);
   console.log('Talk to Bento: text, attachments, voice append limits, recovery, local context, conversation sync and notification replies passed.');

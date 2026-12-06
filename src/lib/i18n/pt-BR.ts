@@ -112,6 +112,7 @@ export const ptBR: Record<MessageKey, string> = {
   'usage.remaining': '{count} restante',
   'usage.resets': 'Renova em {time}',
   'usage.awaitingUpdate': 'Janela encerrada · aguardando atualização',
+  'home.openChats': 'Abrir chats',
   'home.projectsTitle': 'Projetos',
   'home.heroSubtitle': 'Resultados e arquivos dos seus projetos no Bento Workspace, no Codex e no Claude Code.',
   'home.sourceAll': 'Todos',
@@ -372,6 +373,16 @@ export const ptBR: Record<MessageKey, string> = {
   'dictation.needsLocalSetup': 'O Whisper local precisa ser configurado no seu computador.',
   'dictation.missingKey': '{key} está ausente. Adicione-a ao arquivo .env do Workspace no computador.',
   'dictation.noAutoSwitch': 'Sem troca automática para outro provedor.',
+
+  'sidebar.heading': 'Barra lateral do desktop',
+  'sidebar.enable': 'Mostrar barra lateral do desktop',
+  'sidebar.hint': 'Reserva espaço no monitor principal para o Fale com o Bento.',
+  'sidebar.side': 'Lado da tela',
+  'sidebar.left': 'Esquerda',
+  'sidebar.right': 'Direita',
+  'sidebar.unavailable': 'A barra lateral do desktop está disponível no aplicativo para Windows.',
+  'sidebar.unpin': 'Desafixar barra lateral do desktop',
+  'sidebar.changeFailed': 'Não foi possível alterar a barra lateral do desktop. Tente novamente.',
 
   // WorkspaceSettings
   'settings.heading': 'Configurações',

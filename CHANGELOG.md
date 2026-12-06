@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.6.9 - 2026-12-06
+
+- Dock Talk to Bento on the left or right of the primary Windows monitor. Windows reserves the strip for the sidebar, and the notification center sits beneath the conversation. The sidebar is optional and shares the existing conversation and voice connection.
+- Use **Open Chats** from Workspace Home to bring the Chats window forward. Open separate Chats windows for a session, group or project folder.
+- Follow pending chat results and questions in Talk to Bento. Resume or transfer conversations, view skill badges, split Chats with BrowserOS, or opt in to Telegram.
+- Use the local GPU for Whisper when available, and reveal selected files more reliably in Windows Explorer.
 - Choose English or Brazilian Portuguese for the desktop and paired phone interface. Existing Workspace content and agent messages retain their own language.
 - See Codex, Claude Code and Antigravity usage on the desktop Workspace home. Available totals and quota windows depend on what each CLI reports.
 - See an ear icon while Talk to Bento is listening in Workspace or Chats.

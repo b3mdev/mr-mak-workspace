@@ -39,6 +39,8 @@ mod win_key;
 mod windows_reveal;
 #[cfg(windows)]
 mod browseros_split;
+#[cfg(windows)]
+mod desktop_sidebar;
 #[cfg(target_os = "macos")]
 mod mac_key;
 
@@ -290,6 +292,8 @@ fn make_windows(app: &tauri::AppHandle, workspace: &str) -> Result<(), Box<dyn s
         });
         if selected.is_none() || selected == Some(window.label()) { window.show()?; }
     }
+    #[cfg(windows)]
+    desktop_sidebar::restore(app);
     if selected == Some("talk") { show_talk(app)?; }
     #[cfg(windows)]
     window_identity::refresh_shortcuts(app);
@@ -350,24 +354,40 @@ fn hide_talk(window: &tauri::WebviewWindow) {
     hide(window);
 }
 
-fn show_talk(app: &tauri::AppHandle) -> tauri::Result<()> {
-    if app.get_webview_window("talk").is_none() {
-        let Some(frontend) = app.try_state::<DesktopFrontend>() else { return Ok(()); };
-        let window = window_defaults(WebviewWindowBuilder::new(app, "talk", frontend.url("talk", "talk")))
-            .initialization_script(&frontend.auth_script)
-            .on_new_window(|url, _| external_links::open_popup(url))
-            .disable_drag_drop_handler()
-            .title("Talk to Bento").inner_size(480.0, 690.0).min_inner_size(355.0, 390.0)
-            .visible(false)
-            .build()?;
-        #[cfg(windows)]
-        if let Err(error) = window_identity::set_window(&window) { eprintln!("Talk to Bento window identity: {error}"); }
-        let handle = window.clone();
-        window.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close(); hide_talk(&handle);
+fn talk_window(app: &tauri::AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    if let Some(window) = app.get_webview_window("talk") { return Ok(window); }
+    let frontend = app.state::<DesktopFrontend>();
+    let window = window_defaults(WebviewWindowBuilder::new(app, "talk", frontend.url("talk", "talk")))
+        .initialization_script(&frontend.auth_script)
+        .on_new_window(|url, _| external_links::open_popup(url))
+        .disable_drag_drop_handler()
+        .title("Talk to Bento").inner_size(480.0, 690.0).min_inner_size(355.0, 390.0)
+        .visible(false)
+        .build()?;
+    #[cfg(windows)]
+    if let Err(error) = window_identity::set_window(&window) { eprintln!("Talk to Bento window identity: {error}"); }
+    let handle = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            #[cfg(windows)]
+            if desktop_sidebar::is_docked() {
+                desktop_sidebar::close(handle.app_handle());
+                return;
             }
-        });
+            hide_talk(&handle);
+        }
+    });
+    Ok(window)
+}
+
+fn show_talk(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if app.try_state::<DesktopFrontend>().is_none() { return Ok(()); }
+    talk_window(app)?;
+    #[cfg(windows)]
+    if desktop_sidebar::is_docked() {
+        desktop_sidebar::focus();
+        return Ok(());
     }
     reveal(app, "talk");
     Ok(())
@@ -562,6 +582,11 @@ fn main() {
                                 let _ = app_handle.run_on_main_thread(move || set_shortcut(&handle, enabled, request_id.as_deref()));
                             }
                         },
+                        #[cfg(windows)]
+                        "desktop-sidebar" => {
+                            let handle = app_handle.clone();
+                            let _ = app_handle.run_on_main_thread(move || desktop_sidebar::configure(&handle, event));
+                        },
                         "ready" => {
                             let handle = app_handle.clone();
                             let workspace = event["workspace"].as_str().unwrap_or("").to_owned();
@@ -589,6 +614,8 @@ fn main() {
                                         if let Some(window) = handle.get_webview_window(label) {
                                             match action {
                                                 "show" => reveal(&handle, label),
+                                                #[cfg(windows)]
+                                                "hide" | "minimize" | "pin" if label == "talk" && desktop_sidebar::is_docked() => {}
                                                 "hide" if label == "talk" => hide_talk(&window),
                                                 "hide" => hide(&window),
                                                 "minimize" => { let _ = window.minimize(); },
@@ -710,6 +737,10 @@ fn main() {
         Ok(app) => app.run(|app, event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { has_visible_windows: false, .. } = event { recall_all_windows(app); }
+            #[cfg(windows)]
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+                desktop_sidebar::shutdown();
+            }
             if let tauri::RunEvent::Exit = event {
                 #[cfg(windows)]
                 if let Some(shortcut) = app.try_state::<win_key::WinKeyShortcut>() { shortcut.shutdown(); }

@@ -8,6 +8,13 @@ import MakImages from './MakImages'
 import type { BentoNotification, Operation, ServiceEvent } from './types'
 import { localizeEffort, useT } from '../lib/i18n'
 
+const talkWidgets = [
+  { id: 'conversation', label: 'voice.tabConversation' },
+  { id: 'context', label: 'voice.tabContext' },
+  { id: 'notifications', label: 'notifications.title' },
+] as const
+
+type TalkWidget = typeof talkWidgets[number]['id']
 type ConversationAction = 'stop' | 'reset' | 'new'
 const actionLabels = {
   stop: { label: 'voice.stopRequest', hint: 'voice.stopRequestHint', feedback: 'voice.requestStopped' },
@@ -16,12 +23,15 @@ const actionLabels = {
 } as const
 
 export default function TalkToBento() {
-  const { lang, t, time, serviceMessage } = useT()
+  const { lang, t, serviceMessage } = useT()
   const state = useDesktop()
   const live = useSyncExternalStore(liveVoice.subscribe, liveVoice.snapshot)
   const mascotVisible = state.settings.showTalkMascot !== false
   const [dictating, setDictating] = useState(false)
-  const [tab, setTab] = useState<'conversation' | 'notifications' | 'context'>('conversation')
+  const [tab, setTab] = useState<TalkWidget>('conversation')
+  const docked = state.sidebar.docked
+  const visibleTab = docked && tab === 'notifications' ? 'conversation' : tab
+  const [undocking, setUndocking] = useState(false)
   const [sending, setSending] = useState(false)
   const [controlling, setControlling] = useState(false)
   const [feedback, setFeedback] = useState<ConversationAction | null>(null)
@@ -62,15 +72,15 @@ export default function TalkToBento() {
     if (pending.current && pending.current.revision !== contextRevision) pending.current.controller.abort()
   }, [state.coordinatorConversation, contextRevision])
   useEffect(() => {
-    if (tab === 'conversation') bottom.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' })
-  }, [live.captions, state.operations, tab])
+    if (visibleTab === 'conversation') bottom.current?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' })
+  }, [live.captions, state.operations, visibleTab])
 
   useEffect(() => {
-    if (focusAfterReview.current && tab === 'conversation' && !sending) {
+    if (focusAfterReview.current && visibleTab === 'conversation' && !sending) {
       focusAfterReview.current = false
       composer.current?.focus()
     }
-  }, [tab, sending])
+  }, [visibleTab, sending])
 
   function toggle() {
     if (active) liveVoice.stop()
@@ -106,18 +116,34 @@ export default function TalkToBento() {
     finally { setControlling(false) }
   }
 
-  return <section className="voice-panel talk-panel" aria-label={t('voice.panelAria')} data-voice-status={live.status} data-assistant-state={assistantState}>
+  async function unpin() {
+    setUndocking(true)
+    setControlError('')
+    try { await api('/native/sidebar', { enabled: false, side: state.sidebar.side }) }
+    catch { setControlError(t('sidebar.changeFailed')) }
+    finally { setUndocking(false) }
+  }
+
+  const notifications = <TalkNotifications docked={docked} disabled={!state.connected || sending || controlling} onReview={review} />
+
+  return <section className={`voice-panel talk-panel${docked ? ' desktop-sidebar' : ''}`} aria-label={t('voice.panelAria')} data-voice-status={live.status} data-assistant-state={assistantState}>
       <header>
         <span className="talk-heading">
           {mascotVisible && <Nose size={45} />}
           <span><strong>{t('voice.talkToBento')}</strong><small className={listening ? 'voice-status-listening' : ''}>{listening && <ListeningEar size={13} />}{status}</small></span>
         </span>
-        <label className="talk-mascot-toggle"><input type="checkbox" checked={mascotVisible} disabled={!state.connected} onChange={event => api('/settings', { showTalkMascot: event.target.checked }).catch(reportError)} />{t('windows.mascot')}</label>
+        <div className="talk-header-actions">
+          <label className="talk-mascot-toggle"><input type="checkbox" checked={mascotVisible} disabled={!state.connected} onChange={event => api('/settings', { showTalkMascot: event.target.checked }).catch(reportError)} />{t('windows.mascot')}</label>
+          {docked && <button className="desk-icon" aria-label={t('sidebar.unpin')} title={t('sidebar.unpin')}
+            disabled={!state.connected || undocking} onClick={() => void unpin()}><Icon name="close" size={16} /></button>}
+        </div>
       </header>
       <div className="voice-tabs">
-        <button className={tab === 'conversation' ? 'selected' : ''} aria-pressed={tab === 'conversation'} onClick={() => setTab('conversation')}>{t('voice.tabConversation')}</button>
-        <button className={tab === 'context' ? 'selected' : ''} aria-pressed={tab === 'context'} onClick={() => setTab('context')}>{t('voice.tabContext')}</button>
-        <button className={tab === 'notifications' ? 'selected' : ''} aria-pressed={tab === 'notifications'} onClick={() => setTab('notifications')}>{t('notifications.title')}{state.notifications.length > 0 && <span>{state.notifications.length}</span>}</button>
+        {talkWidgets.filter(widget => !docked || widget.id !== 'notifications').map(widget => <button key={widget.id} className={visibleTab === widget.id ? 'selected' : ''}
+          aria-pressed={visibleTab === widget.id} onClick={() => setTab(widget.id)}>
+          {t(widget.label)}
+          {widget.id === 'notifications' && state.notifications.length > 0 && <span>{state.notifications.length}</span>}
+        </button>)}
       </div>
       <div className="coordinator-actions">
         {(['new', 'reset', ...(working ? ['stop'] as const : [])] as const).map(action =>
@@ -130,9 +156,9 @@ export default function TalkToBento() {
       </div>
       {feedback && <p className="coordinator-feedback" role="status">{t(actionLabels[feedback].feedback)}</p>}
       {controlError && <div className="voice-error" role="alert"><span>{serviceMessage(controlError)}</span><button className="desk-icon" aria-label={t('voice.dismissError')} onClick={() => setControlError('')}><Icon name="close" size={14} /></button></div>}
-      <div className="voice-messages" aria-live={tab === 'conversation' ? 'polite' : undefined}>
-        {tab === 'context' && <CoordinatorContext />}
-        {tab === 'conversation' && <>
+      <div className="voice-messages" aria-live={visibleTab === 'conversation' ? 'polite' : undefined}>
+        {visibleTab === 'context' && <CoordinatorContext />}
+        {visibleTab === 'conversation' && <>
           {live.captions.length === 0 && state.operations.length === 0 && <div className="voice-welcome">
             <p>{t('voice.welcomeLine1')}<br />{t('voice.welcomeLine2')}</p><span>{t('voice.welcomeEx1')}<br />{t('voice.welcomeEx2')}</span>
           </div>}
@@ -148,33 +174,42 @@ export default function TalkToBento() {
           {working && <p className="voice-working"><i /><i /><i />{t('voice.checkingWorkspace')}</p>}
           <div ref={bottom} />
         </>}
-        {tab === 'notifications' && <section aria-label={t('notifications.title')}>
-          <p className="notification-hint">{t('notifications.hint')}</p>
-          {state.notifications.length === 0 && <p className="desk-muted">{t('notifications.empty')}</p>}
-          <ul className="notification-list">
-            {state.notifications.map(item => <li key={item.id}>
-              <button className="activity-item" disabled={!state.connected || sending || controlling} onClick={() => void review(item)}>
-                <Icon name="bell" size={16} />
-                <span><strong>{item.ref}. {item.title || t('notifications.untitled')}</strong><small>{item.app} · {t(`notifications.${item.kind}`)}</small></span>
-                {item.at && <time dateTime={item.at}>{time(item.at)}</time>}
-              </button>
-            </li>)}
-          </ul>
-          {!!state.notices.length && <details className="notification-recent"><summary>{t('voice.tabActivity')}</summary>
-            {[...state.notices].reverse().map(notice => <button className="activity-item" key={notice.id} onClick={() => api(`/sessions/${notice.sessionId}/focus`, {}).catch(reportError)}>
-              <Icon name="bell" size={16} /><span><strong>{notice.name}</strong><small>{notice.text}</small></span><time>{time(notice.at)}</time>
-            </button>)}
-          </details>}
-        </section>}
+        {visibleTab === 'notifications' && notifications}
       </div>
       {live.error && <div className="voice-error" role="alert"><span>{serviceMessage(live.error)}</span><button className="desk-icon" aria-label={t('voice.dismissError')} onClick={() => liveVoice.dismissError()}><Icon name="close" size={14} /></button></div>}
       {!live.audible && <button className="desk-secondary" onClick={() => liveVoice.enablePlayback()}>{t('voice.enableSpeaker')}</button>}
       {otherVoice && <div className="voice-hint">{t('windows.voiceInUse')}</div>}
-      <div hidden={tab !== 'conversation'}><MakComposer key={conversationId} connected={state.connected} sending={sending || controlling} live={active || !!otherVoice} onDictating={setDictating} onSend={send} inputRef={composer} /></div>
+      <div hidden={visibleTab !== 'conversation'}><MakComposer key={conversationId} connected={state.connected} sending={sending || controlling} live={active || !!otherVoice} onDictating={setDictating} onSend={send} inputRef={composer} /></div>
+      {docked && notifications}
       <div className="talk-footer">
         <button className="desk-secondary talk-voice-button" aria-label={active ? t('voice.stopVoiceAria') : t('voice.startVoiceAria')} aria-pressed={active} onClick={toggle} disabled={!!otherVoice || !state.connected || controlling || closing || dictating}>
           <Icon name={active ? 'stop' : 'mic'} size={16} />{active ? t('voice.stopVoiceAria') : t('voice.startVoiceAria')}
         </button>
       </div>
     </section>
+}
+
+
+function TalkNotifications({ docked, disabled, onReview }: { docked: boolean; disabled: boolean; onReview: (item: BentoNotification) => Promise<void> }) {
+  const { t, time } = useT()
+  const state = useDesktop()
+  return <section className={docked ? 'talk-sidebar-notifications' : undefined} aria-label={t('notifications.title')}>
+    {docked && <h2>{t('notifications.title')}{state.notifications.length > 0 && <span>{state.notifications.length}</span>}</h2>}
+    <p className="notification-hint">{t('notifications.hint')}</p>
+    {state.notifications.length === 0 && <p className="desk-muted">{t('notifications.empty')}</p>}
+    <ul className="notification-list">
+      {state.notifications.map(item => <li key={item.id}>
+        <button className="activity-item" disabled={disabled} onClick={() => void onReview(item)}>
+          <Icon name="bell" size={16} />
+          <span><strong>{item.ref}. {item.title || t('notifications.untitled')}</strong><small>{item.app} · {t(`notifications.${item.kind}`)}</small></span>
+          {item.at && <time dateTime={item.at}>{time(item.at)}</time>}
+        </button>
+      </li>)}
+    </ul>
+    {!!state.notices.length && <details className="notification-recent"><summary>{t('voice.tabActivity')}</summary>
+      {[...state.notices].reverse().map(notice => <button className="activity-item" key={notice.id} onClick={() => api(`/sessions/${notice.sessionId}/focus`, {}).catch(reportError)}>
+        <Icon name="bell" size={16} /><span><strong>{notice.name}</strong><small>{notice.text}</small></span><time>{time(notice.at)}</time>
+      </button>)}
+    </details>}
+  </section>
 }
